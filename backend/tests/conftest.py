@@ -45,9 +45,22 @@ async def _create_tables(conn):
     await conn.execute(
         text("CREATE INDEX IF NOT EXISTS ix_sites_project_id ON sites (project_id)")
     )
+    await conn.execute(
+        text("""
+        CREATE TABLE IF NOT EXISTS site_analytics_cache (
+            site_id CHAR(32) NOT NULL REFERENCES sites (id)
+                ON DELETE CASCADE,
+            boundary_hash VARCHAR(64) NOT NULL,
+            payload TEXT NOT NULL,
+            computed_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            PRIMARY KEY (site_id)
+        )
+        """)
+    )
 
 
 async def _drop_tables(conn):
+    await conn.execute(text("DROP TABLE IF EXISTS site_analytics_cache"))
     await conn.execute(text("DROP TABLE IF EXISTS sites"))
     await conn.run_sync(
         Base.metadata.drop_all, tables=[Project.__table__, User.__table__]

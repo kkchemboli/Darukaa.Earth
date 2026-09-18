@@ -70,3 +70,22 @@ class SiteOut(BaseModel):
     area_m2: float
     created_at: datetime
     updated_at: datetime
+
+
+class AnalyticsSummary(BaseModel):
+    years: list[int]
+    total_latest: float
+    change_since_first: float
+    mean_latest: float
+
+
+class SiteAnalyticsOut(BaseModel):
+    site_id: uuid.UUID
+    years: list[int]
+    agb_mean: list[float]
+    agb_total: list[float]
+    change: list[float | None]
+    hist_year: int | None
+    hist_edges: list[float]
+    hist_counts: list[int]
+    summary: AnalyticsSummary

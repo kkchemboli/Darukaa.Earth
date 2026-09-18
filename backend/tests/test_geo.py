@@ -70,6 +70,7 @@ def pg_client():
 
     app = create_app()
     app.dependency_overrides[get_db] = override_get_db
+    app.state.test_session_factory = TestSession
 
     with TestClient(app) as test_client:
         yield test_client
@@ -284,3 +285,126 @@ def test_parse_boundary_rejects_bowtie():
         assert "valid" in str(exc) or "area" in str(exc)
     else:
         raise AssertionError("expected ValueError")
+
+
+FAKE_ZONAL = {
+    "years": [2020, 2021],
+    "means": [10.0, 12.0],
+    "counts": [4, 4],
+    "hist_year": 2021,
+    "hist_edges": [0.0, 6.0, 12.0],
+    "hist_counts": [1, 3],
+}
+
+EMPTY_ZONAL = {
+    "years": [],
+    "means": [],
+    "counts": [],
+    "hist_year": None,
+    "hist_edges": [],
+    "hist_counts": [],
+}
+
+
+def _stub_zonal(calls=None, payload=None):
+    async def fake(boundary, years=None, open_fn=None):
+        if calls is not None:
+            calls.append(boundary)
+        return dict(payload if payload is not None else FAKE_ZONAL)
+
+    return fake
+
+
+@needs_postgres
+def test_site_analytics_shape_and_math(pg_client, monkeypatch):
+    _register(pg_client, "analytics")
+    project = _project(pg_client, "Monitored")
+    site = _site(pg_client, project["id"], "Plot A")
+    monkeypatch.setattr("esa.zonal", _stub_zonal())
+
+    response = pg_client.get(f"/api/sites/{site['id']}/analytics")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["site_id"] == site["id"]
+    assert body["years"] == [2020, 2021]
+    assert body["agb_mean"] == [10.0, 12.0]
+    area_ha = body["site_area_m2"] / 10000
+    assert body["agb_total"] == pytest.approx(
+        [10.0 * area_ha, 12.0 * area_ha], rel=1e-3
+    )
+    assert body["change"][0] is None
+    assert body["change"][1] == pytest.approx(2.0 * area_ha, rel=1e-3)
+    assert body["hist_year"] == 2021
+    assert body["summary"]["total_latest"] == pytest.approx(12.0 * area_ha, rel=1e-3)
+    assert body["area_share_pct"] == 100.0
+    assert body["carbon_share_pct"] == 100.0
+
+
+@needs_postgres
+def test_site_analytics_caches_per_boundary(pg_client, monkeypatch):
+    _register(pg_client, "cache")
+    project = _project(pg_client, "Cached")
+    site = _site(pg_client, project["id"], "Plot A")
+    calls: list = []
+    monkeypatch.setattr("esa.zonal", _stub_zonal(calls))
+
+    first = pg_client.get(f"/api/sites/{site['id']}/analytics").json()
+    second = pg_client.get(f"/api/sites/{site['id']}/analytics").json()
+    assert first == second
+    assert len(calls) == 1
+
+    # Boundary edit invalidates the cache.
+    moved = {
+        "type": "Polygon",
+        "coordinates": [[[77.0, 28.0], [79.0, 28.0], [78.0, 29.0], [77.0, 28.0]]],
+    }
+    assert (
+        pg_client.patch(
+            f"/api/sites/{site['id']}", json={"boundary": moved}
+        ).status_code
+        == 200
+    )
+    pg_client.get(f"/api/sites/{site['id']}/analytics")
+    assert len(calls) == 2
+
+
+@needs_postgres
+def test_site_analytics_empty_clip(pg_client, monkeypatch):
+    _register(pg_client, "emptyclip")
+    project = _project(pg_client, "Ocean")
+    site = _site(pg_client, project["id"], "Nowhere")
+    monkeypatch.setattr("esa.zonal", _stub_zonal(payload=EMPTY_ZONAL))
+
+    body = pg_client.get(f"/api/sites/{site['id']}/analytics").json()
+    assert body["years"] == []
+    assert body["agb_mean"] == []
+    assert body["hist_year"] is None
+    assert body["summary"]["total_latest"] == 0.0
+    assert body["carbon_share_pct"] == 0.0
+
+
+@needs_postgres
+def test_site_analytics_shares(pg_client, monkeypatch):
+    _register(pg_client, "shares")
+    project = _project(pg_client, "Shared")
+    first = _site(pg_client, project["id"], "One")
+    second = _site(pg_client, project["id"], "Two")
+    monkeypatch.setattr("esa.zonal", _stub_zonal())
+
+    a = pg_client.get(f"/api/sites/{first['id']}/analytics").json()
+    b = pg_client.get(f"/api/sites/{second['id']}/analytics").json()
+    assert a["area_share_pct"] + b["area_share_pct"] == pytest.approx(100, abs=0.2)
+    assert a["carbon_share_pct"] + b["carbon_share_pct"] == pytest.approx(100, abs=0.2)
+    assert a["project_carbon_total"] == pytest.approx(b["project_carbon_total"])
+
+
+@needs_postgres
+def test_site_analytics_rejects_foreign_site(pg_client):
+    _register(pg_client, "analytics-owner")
+    project = _project(pg_client, "Mine")
+    site = _site(pg_client, project["id"], "Mine")
+
+    pg_client.post("/api/auth/logout")
+    _register(pg_client, "analytics-stranger")
+    response = pg_client.get(f"/api/sites/{site['id']}/analytics")
+    assert response.status_code == 404

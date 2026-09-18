@@ -1,18 +1,22 @@
+import asyncio
+import hashlib
 import json
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from geoalchemy2 import Geography, WKTElement
 from geoalchemy2 import functions as geo_func
-from sqlalchemy import cast, select
+from shapely import wkt as shapely_wkt
+from sqlalchemy import cast, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import esa
 import geo
 from database import get_db
-from models import Project, Site, User
+from models import Project, Site, SiteAnalyticsCache, User
 from routers.auth import get_current_user
-from schemas import SiteCreate, SiteOut, SiteUpdate
+from schemas import SiteAnalyticsOut, SiteCreate, SiteOut, SiteUpdate
 
 router = APIRouter(prefix="/api/sites", tags=["sites"])
 
@@ -186,6 +190,133 @@ async def get_site(
     return await _site_out(db, await _get_owned_site(site_id, current_user, db))
 
 
+@router.get("/{site_id}/analytics", response_model=SiteAnalyticsOut)
+async def site_analytics(
+    site_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SiteAnalyticsOut:
+    site = await _get_owned_site(site_id, current_user, db)
+    siblings = (
+        await db.execute(select(Site).where(Site.project_id == site.project_id))
+    ).scalars()
+    sibling_list = list(siblings)
+
+    boundaries = (
+        await db.execute(
+            select(
+                Site.id,
+                geo_func.ST_AsText(Site.boundary),
+                geo_func.ST_Area(cast(Site.boundary, Geography)),
+            ).where(Site.project_id == site.project_id)
+        )
+    ).all()
+    wkts = {sid: wkt for sid, wkt, _ in boundaries}
+    areas = {sid: float(area or 0) for sid, _, area in boundaries}
+
+    per_site: dict[uuid.UUID, dict] = {}
+    misses: list[tuple[uuid.UUID, str, dict]] = []
+    for sibling in sibling_list:
+        wkt = wkts[sibling.id]
+        bhash = hashlib.sha256(wkt.encode()).hexdigest()
+        cached = (
+            await db.execute(
+                select(SiteAnalyticsCache).where(
+                    SiteAnalyticsCache.site_id == sibling.id,
+                    SiteAnalyticsCache.boundary_hash == bhash,
+                )
+            )
+        ).scalar_one_or_none()
+        if cached is not None:
+            per_site[sibling.id] = cached.payload
+        else:
+            geom = shapely_wkt.loads(wkt)
+            misses.append((sibling.id, bhash, geom.__geo_interface__))
+
+    if misses:
+        computed = await asyncio.gather(
+            *(esa.zonal(boundary) for _, _, boundary in misses)
+        )
+        for (sibling_id, bhash, _), zonal in zip(misses, computed):
+            payload = {
+                "years": zonal["years"],
+                "means": zonal["means"],
+                "counts": zonal["counts"],
+                "hist_year": zonal["hist_year"],
+                "hist_edges": zonal["hist_edges"],
+                "hist_counts": zonal["hist_counts"],
+            }
+            await db.execute(
+                delete(SiteAnalyticsCache).where(
+                    SiteAnalyticsCache.site_id == sibling_id
+                )
+            )
+            db.add(
+                SiteAnalyticsCache(
+                    site_id=sibling_id, boundary_hash=bhash, payload=payload
+                )
+            )
+            per_site[sibling_id] = payload
+        await db.commit()
+
+    return _compose_analytics(site, per_site, areas)
+
+
+def _compose_analytics(
+    site: Site, per_site: dict[uuid.UUID, dict], areas: dict[uuid.UUID, float]
+) -> SiteAnalyticsOut:
+    zonal = per_site.get(site.id) or {
+        "years": [],
+        "means": [],
+        "counts": [],
+        "hist_year": None,
+        "hist_edges": [],
+        "hist_counts": [],
+    }
+    years = zonal["years"]
+    site_area = areas.get(site.id, 0.0)
+    area_ha = site_area / 10000
+    totals = [round(mean * area_ha, 2) for mean in zonal["means"]]
+    change: list[float | None] = [None]
+    change.extend(round(b - a, 2) for a, b in zip(totals, totals[1:]))
+    project_area = sum(areas.values())
+    sibling_means = {sid: (per_site.get(sid) or {}).get("means", []) for sid in areas}
+    project_carbon = 0.0
+    for sid, area in areas.items():
+        means = sibling_means[sid]
+        latest = means[-1] if means else 0.0
+        project_carbon += latest * (area / 10000)
+    site_carbon = totals[-1] if totals else 0.0
+    project_carbon = round(project_carbon, 2)
+    total_latest = totals[-1] if totals else 0.0
+    first_total = totals[0] if totals else 0.0
+    return SiteAnalyticsOut(
+        site_id=site.id,
+        years=years,
+        agb_mean=[round(m, 2) for m in zonal["means"]],
+        agb_total=totals,
+        change=change,
+        hist_year=zonal["hist_year"],
+        hist_edges=zonal["hist_edges"],
+        hist_counts=zonal["hist_counts"],
+        summary={
+            "years": years,
+            "total_latest": total_latest,
+            "change_since_first": round(total_latest - first_total, 2),
+            "mean_latest": round(zonal["means"][-1], 2) if zonal["means"] else 0.0,
+        },
+        site_area_m2=round(site_area, 2),
+        project_area_m2=round(project_area, 2),
+        area_share_pct=round(100 * site_area / project_area, 1)
+        if project_area
+        else 0.0,
+        project_carbon_total=project_carbon,
+        carbon_share_pct=round(100 * site_carbon / project_carbon, 1)
+        if project_carbon
+        else 0.0,
+    )
+
+
 @router.patch("/{site_id}", response_model=SiteOut)
 async def update_site(
     site_id: uuid.UUID,
@@ -206,6 +337,10 @@ async def update_site(
         site.name = payload.name
     if payload.boundary is not None:
         site.boundary = _parse_boundary_or_422(payload.boundary)
+        # Boundary edits invalidate cached analytics for this site.
+        await db.execute(
+            delete(SiteAnalyticsCache).where(SiteAnalyticsCache.site_id == site.id)
+        )
     try:
         await db.commit()
     except IntegrityError:

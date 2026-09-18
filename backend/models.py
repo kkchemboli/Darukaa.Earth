@@ -3,6 +3,7 @@ from datetime import datetime
 
 from geoalchemy2 import Geometry
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     ForeignKey,
@@ -97,4 +98,25 @@ class Site(Base):
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,
+    )
+
+
+class SiteAnalyticsCache(Base):
+    """Computed analytics payload per site boundary (ESA zonal results).
+
+    Recomputed on demand; invalidated (deleted) when the site boundary
+    changes. Survives nothing special -- plain rows, cascade on site delete.
+    """
+
+    __tablename__ = "site_analytics_cache"
+
+    site_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("sites.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    boundary_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    computed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
