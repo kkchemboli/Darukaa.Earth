@@ -76,7 +76,9 @@ describe('Dashboard', () => {
       return unauthenticated();
     });
     renderDashboard();
-    const green = await screen.findByRole('button', { name: /green valley/i });
+    const nameEl = await screen.findByText('Green Valley');
+    const green = nameEl.closest('button');
+    if (!green) throw new Error('project select button not found');
     expect(green).toHaveAttribute('aria-pressed', 'false');
 
     fireEvent.click(green);
@@ -108,5 +110,138 @@ describe('Dashboard', () => {
     const alert = await screen.findByText('Database is down');
     expect(alert).toHaveAttribute('role', 'alert');
     expect(alert).toHaveClass('dashboard-error');
+  });
+});
+
+describe('Dashboard project management', () => {
+  function mockStateful() {
+    let store = [...projects];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/projects') && !init?.method) {
+          return Promise.resolve(
+            new Response(JSON.stringify(store), { status: 200 })
+          );
+        }
+        if (url.endsWith('/api/projects') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as Partial<Project>;
+          if (store.some((p) => p.name === body.name)) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({ detail: 'Project name already exists' }),
+                { status: 409 }
+              )
+            );
+          }
+          const created: Project = {
+            id: 'new-id',
+            owner_id: 'owner-1',
+            name: body.name ?? '',
+            description: body.description ?? '',
+            color: body.color ?? '#3b82f6',
+            site_count: 0,
+            created_at: '2026-09-18T00:00:00Z',
+            updated_at: '2026-09-18T00:00:00Z',
+          };
+          store = [...store, created];
+          return Promise.resolve(
+            new Response(JSON.stringify(created), { status: 201 })
+          );
+        }
+        const match = url.match(/\/api\/projects\/(.+)$/);
+        if (match && init?.method === 'PATCH') {
+          const body = JSON.parse(String(init.body)) as Partial<Project>;
+          store = store.map((p) => (p.id === match[1] ? { ...p, ...body } : p));
+          return Promise.resolve(
+            new Response(JSON.stringify(store.find((p) => p.id === match[1])), {
+              status: 200,
+            })
+          );
+        }
+        if (match && init?.method === 'DELETE') {
+          store = store.filter((p) => p.id !== match[1]);
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        return Promise.resolve(unauthenticated());
+      })
+    );
+  }
+
+  it('creates a project through the form', async () => {
+    mockStateful();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ new/i }));
+    fireEvent.change(screen.getByLabelText(/^name$/i), {
+      target: { value: 'New Forest' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /create project/i }));
+
+    expect(await screen.findByText('New Forest')).toBeInTheDocument();
+  });
+
+  it('renames a project through the edit form', async () => {
+    mockStateful();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /rename green valley/i })
+    );
+    fireEvent.change(screen.getByLabelText(/^name$/i), {
+      target: { value: 'Green Valley 2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+
+    expect(await screen.findByText('Green Valley 2')).toBeInTheDocument();
+  });
+
+  it('deletes a project after two-step confirm', async () => {
+    mockStateful();
+    renderDashboard();
+    expect(await screen.findByText('Coastal')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /delete coastal/i }));
+    // First click only arms the confirm
+    expect(screen.getByText('Coastal')).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: /confirm delete coastal/i })
+    );
+
+    await screen.findByText('Green Valley');
+    expect(screen.queryByText('Coastal')).not.toBeInTheDocument();
+  });
+
+  it('validates the project name client-side', async () => {
+    mockStateful();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ new/i }));
+    fireEvent.click(screen.getByRole('button', { name: /create project/i }));
+
+    expect(
+      await screen.findByText('Project name is required')
+    ).toBeInTheDocument();
+  });
+
+  it('shows the server duplicate-name error and adds nothing', async () => {
+    mockStateful();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ new/i }));
+    fireEvent.change(screen.getByLabelText(/^name$/i), {
+      target: { value: 'Green Valley' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /create project/i }));
+
+    const errors = await screen.findAllByText('Project name already exists');
+    expect(errors.length).toBeGreaterThan(0);
+    // No duplicate row was added
+    expect(screen.getAllByText('Green Valley')).toHaveLength(1);
   });
 });

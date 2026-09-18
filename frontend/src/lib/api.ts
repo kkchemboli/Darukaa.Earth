@@ -15,6 +15,12 @@ export interface Project {
   updated_at: string;
 }
 
+export interface ProjectInput {
+  name: string;
+  description?: string;
+  color?: string;
+}
+
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -50,5 +56,17 @@ export const api = {
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
   projects: {
     list: () => request<Project[]>('/api/projects'),
+    create: (input: ProjectInput) =>
+      request<Project>('/api/projects', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    update: (id: string, input: Partial<ProjectInput>) =>
+      request<Project>(`/api/projects/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }),
+    remove: (id: string) =>
+      request<void>(`/api/projects/${id}`, { method: 'DELETE' }),
   },
 };
