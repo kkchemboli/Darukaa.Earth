@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,16 +66,33 @@ async def _site_counts(
     return {project_id: count for project_id, count in rows}
 
 
+DEFAULT_PROJECTS_LIMIT = 100
+MAX_PROJECTS_LIMIT = 500
+
+
 @router.get("", response_model=list[ProjectOut])
 async def list_projects(
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    limit: int = Query(default=DEFAULT_PROJECTS_LIMIT, ge=1, le=MAX_PROJECTS_LIMIT),
+    offset: int = Query(default=0, ge=0),
 ) -> list[ProjectOut]:
+    total = (
+        await db.execute(
+            select(func.count(Project.id)).where(Project.owner_id == current_user.id)
+        )
+    ).scalar() or 0
+    # Backward compat: no params historically returned everything.
+    # We now cap at `limit` and expose the full count so clients can page.
+    response.headers["X-Total-Count"] = str(total)
     rows = (
         await db.execute(
             select(Project)
             .where(Project.owner_id == current_user.id)
             .order_by(Project.created_at)
+            .limit(limit)
+            .offset(offset)
         )
     ).scalars()
     projects = list(rows)

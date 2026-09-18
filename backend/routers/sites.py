@@ -82,6 +82,58 @@ def _parse_boundary_or_422(boundary: dict) -> WKTElement:
     return WKTElement(wkt, srid=4326)
 
 
+DEFAULT_SITES_LIMIT = 100
+MAX_SITES_LIMIT = 1000
+DEFAULT_GEOJSON_LIMIT = 500
+MAX_GEOJSON_LIMIT = 2000
+
+
+def _parse_bbox_or_422(value: str | None) -> tuple[float, float, float, float] | None:
+    """Parse `?bbox=minx,miny,maxx,maxy` (WGS84) or raise 422.
+
+    Returns None when no bbox was supplied (backward-compat: no filtering).
+    """
+    if value is None:
+        return None
+    try:
+        parts = [float(p.strip()) for p in value.split(",")]
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="bbox must be 'minx,miny,maxx,maxy' with numeric values",
+        ) from None
+    if len(parts) != 4:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="bbox must be 'minx,miny,maxx,maxy'",
+        )
+    minx, miny, maxx, maxy = parts
+    if not (minx < maxx and miny < maxy):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="bbox requires minx < maxx and miny < maxy",
+        )
+    if not (
+        -180 <= minx <= 180
+        and -180 <= maxx <= 180
+        and -90 <= miny <= 90
+        and -90 <= maxy <= 90
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="bbox must be within WGS84 bounds",
+        )
+    return (minx, miny, maxx, maxy)
+
+
+def _apply_bbox(query, bbox: tuple[float, float, float, float] | None):
+    if bbox is None:
+        return query
+    minx, miny, maxx, maxy = bbox
+    envelope = geo_func.ST_MakeEnvelope(minx, miny, maxx, maxy, 4326)
+    return query.where(geo_func.ST_Intersects(Site.boundary, envelope))
+
+
 async def _site_out(db: AsyncSession, site: Site) -> SiteOut:
     geojson_str, area_m2 = (
         await db.execute(
@@ -102,16 +154,16 @@ async def _site_out(db: AsyncSession, site: Site) -> SiteOut:
     )
 
 
-async def _sites_out(db: AsyncSession, sites: list[Site]) -> list[SiteOut]:
-    return [await _site_out(db, site) for site in sites]
-
-
 @router.get("/geojson")
 async def sites_geojson(
     project_id: uuid.UUID | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    limit: int = Query(default=DEFAULT_GEOJSON_LIMIT, ge=1, le=MAX_GEOJSON_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    bbox: str | None = Query(default=None, description="minx,miny,maxx,maxy in WGS84"),
 ) -> dict:
+    bounds = _parse_bbox_or_422(bbox)
     query = (
         select(
             Site.id,
@@ -123,9 +175,12 @@ async def sites_geojson(
         .join(Project, Site.project_id == Project.id)
         .where(Project.owner_id == current_user.id)
         .order_by(Site.created_at)
+        .limit(limit)
+        .offset(offset)
     )
     if project_id is not None:
         query = query.where(Site.project_id == project_id)
+    query = _apply_bbox(query, bounds)
     features = [
         {
             "type": "Feature",
@@ -150,17 +205,48 @@ async def list_sites(
     project_id: uuid.UUID | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    limit: int = Query(default=DEFAULT_SITES_LIMIT, ge=1, le=MAX_SITES_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    bbox: str | None = Query(default=None, description="minx,miny,maxx,maxy in WGS84"),
 ) -> list[SiteOut]:
+    """List sites in one batched query (no per-site N+1).
+
+    Backward compat: omitting limit/offset/bbox behaves as before,
+    capped at DEFAULT_SITES_LIMIT instead of unbounded.
+    """
+    bounds = _parse_bbox_or_422(bbox)
     query = (
-        select(Site)
+        select(
+            Site.id,
+            Site.project_id,
+            Site.name,
+            geo_func.ST_AsGeoJSON(Site.boundary),
+            geo_func.ST_Area(cast(Site.boundary, Geography)),
+            Site.created_at,
+            Site.updated_at,
+        )
         .join(Project, Site.project_id == Project.id)
         .where(Project.owner_id == current_user.id)
         .order_by(Site.created_at)
+        .limit(limit)
+        .offset(offset)
     )
     if project_id is not None:
         query = query.where(Site.project_id == project_id)
-    sites = (await db.execute(query)).scalars().all()
-    return await _sites_out(db, list(sites))
+    query = _apply_bbox(query, bounds)
+    rows = (await db.execute(query)).all()
+    return [
+        SiteOut(
+            id=site_id,
+            project_id=project_id_,
+            name=name,
+            boundary=json.loads(str(geojson_str)),
+            area_m2=float(area_m2 or 0),
+            created_at=created_at,
+            updated_at=updated_at,
+        )
+        for site_id, project_id_, name, geojson_str, area_m2, created_at, updated_at in rows
+    ]
 
 
 @router.post("", response_model=SiteOut, status_code=status.HTTP_201_CREATED)
