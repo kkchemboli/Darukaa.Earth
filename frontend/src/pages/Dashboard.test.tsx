@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -519,10 +525,12 @@ describe('Dashboard site flows', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /save site/i }));
 
-    await screen.findByText('Green Valley');
-    expect(screen.getByTestId('map-stub')).toHaveAttribute(
-      'data-features',
-      '2'
+    await screen.findByText('North field');
+    await waitFor(() =>
+      expect(screen.getByTestId('map-stub')).toHaveAttribute(
+        'data-features',
+        '2'
+      )
     );
     expect(screen.getByTestId('map-stub')).toHaveAttribute(
       'data-drawing',
