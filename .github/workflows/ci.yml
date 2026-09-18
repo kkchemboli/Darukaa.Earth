@@ -11,8 +11,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    outputs:
+      frontend: ${{ steps.filter.outputs.frontend }}
+      backend: ${{ steps.filter.outputs.backend }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check which areas changed
+        uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            frontend:
+              - 'frontend/**'
+            backend:
+              - 'backend/**'
+              - 'docker-compose.yml'
+
   frontend:
     name: Frontend - Lint, Format, Test & Build
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,6 +68,8 @@ jobs:
 
   backend:
     name: Backend - Lint, Format & Test
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -89,21 +114,3 @@ jobs:
 
       - name: Run tests (pytest)
         run: pytest
-
-  deploy-frontend:
-    name: Deploy Frontend
-    needs: [frontend, backend]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Trigger Vercel deploy hook
-        run: curl --fail -X POST "${{ secrets.FRONTEND_DEPLOY_HOOK }}"
-
-  deploy-backend:
-    name: Deploy Backend
-    needs: [frontend, backend]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Trigger Render deploy hook
-        run: curl --fail -X POST "${{ secrets.BACKEND_DEPLOY_HOOK }}"

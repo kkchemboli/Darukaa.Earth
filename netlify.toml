@@ -1,0 +1,11 @@
+# All paths below are relative to `base`. Redirects/headers are global.
+[build]
+  base = "frontend/"
+  command = "npm run build"
+  publish = "dist/"
+
+# SPA fallback: let react-router handle /login, /register, etc. on refresh
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
