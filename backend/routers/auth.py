@@ -20,7 +20,7 @@ def _set_auth_cookie(response: Response, token: str) -> None:
         value=token,
         httponly=True,
         secure=config.COOKIE_SECURE,
-        samesite="lax",
+        samesite=config.COOKIE_SAMESITE,
         path="/",
         max_age=config.JWT_EXPIRE_MINUTES * 60,
     )
