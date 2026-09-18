@@ -49,6 +49,24 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: darukaa
+          POSTGRES_PASSWORD: darukaa
+          POSTGRES_DB: darukaa
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U darukaa -d darukaa"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    env:
+      DATABASE_URL: postgresql+asyncpg://darukaa:darukaa@localhost:5432/darukaa
+      JWT_SECRET: ci-test-secret-min-32-chars-long
+      SKIP_DB_INIT: '1'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
