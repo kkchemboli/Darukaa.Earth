@@ -1,21 +1,47 @@
-import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 
+const user = {
+  id: '7559241d-ea8a-4150-a9f9-e5a03150db89',
+  email: 'ada@example.com',
+  created_at: '2026-09-18T06:48:04Z',
+};
+
+function mockFetch(handler: (url: string) => Response) {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: string | URL | Request) =>
+      Promise.resolve(handler(String(input)))
+    )
+  );
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe('App', () => {
-  it('renders counter starting at 0', () => {
+  it('redirects unauthenticated users to the login page', async () => {
+    mockFetch(
+      () =>
+        new Response(JSON.stringify({ detail: 'Not authenticated' }), {
+          status: 401,
+        })
+    );
     render(<App />);
     expect(
-      screen.getByRole('button', { name: /count is 0/i })
+      await screen.findByRole('heading', { name: /log in/i })
     ).toBeInTheDocument();
   });
 
-  it('increments counter on click', () => {
+  it('shows the home page with the user email when authenticated', async () => {
+    mockFetch((url) =>
+      url.endsWith('/api/auth/me')
+        ? new Response(JSON.stringify(user), { status: 200 })
+        : new Response('{}', { status: 404 })
+    );
     render(<App />);
-    const button = screen.getByRole('button', { name: /count is 0/i });
-    fireEvent.click(button);
-    expect(
-      screen.getByRole('button', { name: /count is 1/i })
-    ).toBeInTheDocument();
+    expect(await screen.findByText('ada@example.com')).toBeInTheDocument();
   });
 });
