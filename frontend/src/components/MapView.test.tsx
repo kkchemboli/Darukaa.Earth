@@ -6,6 +6,7 @@ import MapView from './MapView';
 interface MockMapProps {
   onClick?: (e: {
     features?: Array<{ properties?: Record<string, unknown> }>;
+    lngLat?: { lng: number; lat: number };
   }) => void;
   children?: React.ReactNode;
 }
@@ -31,6 +32,10 @@ vi.mock('react-map-gl/mapbox', () => ({
     </div>
   ),
   Layer: () => null,
+}));
+
+vi.mock('./DrawControl', () => ({
+  default: () => <div data-testid="draw-control" />,
 }));
 
 const COLLECTION: SiteFeatureCollection = {
@@ -94,6 +99,23 @@ const PROJECTS = [
   },
 ];
 
+function renderMap(extra: Partial<Parameters<typeof MapView>[0]> = {}) {
+  const onSiteClick = vi.fn();
+  render(
+    <MapView
+      sites={COLLECTION}
+      projects={PROJECTS}
+      selectedProjectId={null}
+      onSiteClick={onSiteClick}
+      drawing={false}
+      onDrawCreate={() => {}}
+      onDrawDelete={() => {}}
+      {...extra}
+    />
+  );
+  return { onSiteClick };
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -103,14 +125,7 @@ afterEach(() => {
 describe('MapView', () => {
   it('shows a fallback when the Mapbox token is missing', () => {
     vi.stubEnv('VITE_MAPBOX_TOKEN', '');
-    render(
-      <MapView
-        sites={COLLECTION}
-        projects={PROJECTS}
-        selectedProjectId={null}
-        onSiteClick={() => {}}
-      />
-    );
+    renderMap();
     expect(screen.getByRole('alert')).toHaveTextContent(
       'VITE_MAPBOX_TOKEN is not set'
     );
@@ -118,14 +133,7 @@ describe('MapView', () => {
 
   it('renders all sites dimmed when nothing is selected', () => {
     vi.stubEnv('VITE_MAPBOX_TOKEN', 'pk.test-token');
-    render(
-      <MapView
-        sites={COLLECTION}
-        projects={PROJECTS}
-        selectedProjectId={null}
-        onSiteClick={() => {}}
-      />
-    );
+    renderMap();
     expect(screen.getByTestId('source-sites-dim')).toHaveAttribute(
       'data-count',
       '2'
@@ -137,14 +145,7 @@ describe('MapView', () => {
 
   it('emphasizes the selected project and dims the rest', () => {
     vi.stubEnv('VITE_MAPBOX_TOKEN', 'pk.test-token');
-    render(
-      <MapView
-        sites={COLLECTION}
-        projects={PROJECTS}
-        selectedProjectId="p1"
-        onSiteClick={() => {}}
-      />
-    );
+    renderMap({ selectedProjectId: 'p1' });
     expect(screen.getByTestId('source-sites-dim')).toHaveAttribute(
       'data-count',
       '1'
@@ -157,50 +158,71 @@ describe('MapView', () => {
 
   it('renders an empty collection without crashing', () => {
     vi.stubEnv('VITE_MAPBOX_TOKEN', 'pk.test-token');
-    render(
-      <MapView
-        sites={{ type: 'FeatureCollection', features: [] }}
-        projects={[]}
-        selectedProjectId={null}
-        onSiteClick={() => {}}
-      />
-    );
+    renderMap({
+      sites: { type: 'FeatureCollection', features: [] },
+      projects: [],
+    });
     expect(screen.getByTestId('source-sites-dim')).toHaveAttribute(
       'data-count',
       '0'
     );
   });
 
-  it('reports the clicked site project', () => {
+  it('reports the clicked site with coordinates', () => {
     vi.stubEnv('VITE_MAPBOX_TOKEN', 'pk.test-token');
-    const onSiteClick = vi.fn();
-    render(
-      <MapView
-        sites={COLLECTION}
-        projects={PROJECTS}
-        selectedProjectId={null}
-        onSiteClick={onSiteClick}
-      />
-    );
+    const { onSiteClick } = renderMap();
     lastMapProps.onClick?.({
-      features: [{ properties: { project_id: 'p2' } }],
+      features: [{ properties: { id: 's2', name: 'B1', project_id: 'p2' } }],
+      lngLat: { lng: 79.5, lat: 20.5 },
     });
-    expect(onSiteClick).toHaveBeenCalledWith('p2');
+    expect(onSiteClick).toHaveBeenCalledWith({
+      siteId: 's2',
+      projectId: 'p2',
+      name: 'B1',
+      longitude: 79.5,
+      latitude: 20.5,
+    });
   });
 
   it('ignores clicks with no site feature', () => {
     vi.stubEnv('VITE_MAPBOX_TOKEN', 'pk.test-token');
-    const onSiteClick = vi.fn();
-    render(
+    const { onSiteClick } = renderMap();
+    lastMapProps.onClick?.({ features: [] });
+    lastMapProps.onClick?.({});
+    expect(onSiteClick).not.toHaveBeenCalled();
+  });
+
+  it('mounts the draw control only while drawing', () => {
+    vi.stubEnv('VITE_MAPBOX_TOKEN', 'pk.test-token');
+    const { rerender } = render(
       <MapView
         sites={COLLECTION}
         projects={PROJECTS}
         selectedProjectId={null}
-        onSiteClick={onSiteClick}
+        onSiteClick={() => {}}
+        drawing={false}
+        onDrawCreate={() => {}}
+        onDrawDelete={() => {}}
       />
     );
-    lastMapProps.onClick?.({ features: [] });
-    lastMapProps.onClick?.({});
-    expect(onSiteClick).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('draw-control')).not.toBeInTheDocument();
+    rerender(
+      <MapView
+        sites={COLLECTION}
+        projects={PROJECTS}
+        selectedProjectId={null}
+        onSiteClick={() => {}}
+        drawing={true}
+        onDrawCreate={() => {}}
+        onDrawDelete={() => {}}
+      />
+    );
+    expect(screen.getByTestId('draw-control')).toBeInTheDocument();
+  });
+
+  it('renders the popup node inside the map', () => {
+    vi.stubEnv('VITE_MAPBOX_TOKEN', 'pk.test-token');
+    renderMap({ popup: <div data-testid="site-popup">Popup</div> });
+    expect(screen.getByTestId('site-popup')).toBeInTheDocument();
   });
 });

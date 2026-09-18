@@ -1,13 +1,27 @@
 import Map, { Layer, Source } from 'react-map-gl/mapbox';
 import type { MapMouseEvent } from 'react-map-gl/mapbox';
+import type { ReactNode } from 'react';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import type { Project, SiteFeatureCollection } from '../lib/api';
+import DrawControl, { type DrawnPolygon } from './DrawControl';
+
+export interface ClickedSite {
+  siteId: string;
+  projectId: string;
+  name: string;
+  longitude: number;
+  latitude: number;
+}
 
 interface MapViewProps {
   sites: SiteFeatureCollection;
   projects: Project[];
   selectedProjectId: string | null;
-  onSiteClick: (projectId: string) => void;
+  onSiteClick: (site: ClickedSite) => void;
+  drawing: boolean;
+  onDrawCreate: (polygon: DrawnPolygon) => void;
+  onDrawDelete: () => void;
+  popup?: ReactNode;
 }
 
 const DIM_FILL = 'rgba(100, 116, 139, 0.25)';
@@ -18,6 +32,10 @@ export default function MapView({
   projects,
   selectedProjectId,
   onSiteClick,
+  drawing,
+  onDrawCreate,
+  onDrawDelete,
+  popup,
 }: MapViewProps) {
   const token = import.meta.env.VITE_MAPBOX_TOKEN as string | undefined;
 
@@ -43,9 +61,17 @@ export default function MapView({
 
   function handleClick(e: MapMouseEvent) {
     const feature = e.features?.[0] as
-      { properties?: { project_id?: unknown } } | undefined;
+      | { properties?: { id?: unknown; name?: unknown; project_id?: unknown } }
+      | undefined;
     const projectId = feature?.properties?.project_id;
-    if (typeof projectId === 'string') onSiteClick(projectId);
+    if (typeof projectId !== 'string') return;
+    onSiteClick({
+      siteId: String(feature?.properties?.id ?? ''),
+      projectId,
+      name: String(feature?.properties?.name ?? ''),
+      longitude: e.lngLat.lng,
+      latitude: e.lngLat.lat,
+    });
   }
 
   return (
@@ -103,6 +129,10 @@ export default function MapView({
           />
         </Source>
       )}
+      {drawing && (
+        <DrawControl onCreate={onDrawCreate} onDelete={onDrawDelete} />
+      )}
+      {popup}
     </Map>
   );
 }

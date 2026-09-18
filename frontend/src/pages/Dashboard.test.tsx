@@ -1,9 +1,77 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../context/AuthContext';
 import type { Project } from '../lib/api';
 import Dashboard from './Dashboard';
+
+vi.mock('react-map-gl/mapbox', () => ({
+  Popup: ({ children }: { children?: ReactNode }) => (
+    <div data-testid="popup-stub">{children}</div>
+  ),
+}));
+
+vi.mock('../components/MapView', () => ({
+  default: (props: {
+    sites: { features: unknown[] };
+    projects: Array<{ id: string }>;
+    drawing: boolean;
+    popup?: ReactNode;
+    onSiteClick: (s: {
+      siteId: string;
+      projectId: string;
+      name: string;
+      longitude: number;
+      latitude: number;
+    }) => void;
+    onDrawCreate: (p: { coordinates: number[][][] }) => void;
+  }) => {
+    const first = props.projects[0];
+    return (
+      <div
+        data-testid="map-stub"
+        data-drawing={String(props.drawing)}
+        data-features={props.sites.features.length}
+      >
+        {first && (
+          <button
+            data-testid="sim-site-click"
+            onClick={() =>
+              props.onSiteClick({
+                siteId: 's1',
+                projectId: first.id,
+                name: 'A1',
+                longitude: 1,
+                latitude: 2,
+              })
+            }
+          >
+            site
+          </button>
+        )}
+        <button
+          data-testid="sim-draw-create"
+          onClick={() =>
+            props.onDrawCreate({
+              coordinates: [
+                [
+                  [77.0, 28.0],
+                  [78.0, 28.0],
+                  [77.5, 29.0],
+                  [77.0, 28.0],
+                ],
+              ],
+            })
+          }
+        >
+          draw
+        </button>
+        {props.popup}
+      </div>
+    );
+  },
+}));
 
 const projects: Project[] = [
   {
@@ -257,5 +325,222 @@ describe('Dashboard project management', () => {
     expect(errors.length).toBeGreaterThan(0);
     // No duplicate row was added
     expect(screen.getAllByText('Green Valley')).toHaveLength(1);
+  });
+});
+
+interface MockSite {
+  id: string;
+  project_id: string;
+  name: string;
+  boundary: number[][][];
+}
+
+describe('Dashboard site flows', () => {
+  function mockWithSites() {
+    const projectStore = [...projects];
+    let siteStore: MockSite[] = [
+      {
+        id: 's1',
+        project_id: projects[0].id,
+        name: 'A1',
+        boundary: [
+          [
+            [77.0, 28.0],
+            [78.0, 28.0],
+            [77.5, 29.0],
+            [77.0, 28.0],
+          ],
+        ],
+      },
+    ];
+    const withCounts = () =>
+      projectStore.map((p) => ({
+        ...p,
+        site_count: siteStore.filter((s) => s.project_id === p.id).length,
+      }));
+    const toFeature = (s: MockSite) => ({
+      type: 'Feature',
+      id: s.id,
+      geometry: { type: 'Polygon', coordinates: s.boundary },
+      properties: {
+        id: s.id,
+        name: s.name,
+        project_id: s.project_id,
+        color: projectStore.find((p) => p.id === s.project_id)?.color ?? '#000',
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/projects') && !init?.method) {
+          return Promise.resolve(
+            new Response(JSON.stringify(withCounts()), { status: 200 })
+          );
+        }
+        if (url.endsWith('/api/sites/geojson')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                type: 'FeatureCollection',
+                features: siteStore.map(toFeature),
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith('/api/sites') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as Partial<MockSite>;
+          if (
+            siteStore.some(
+              (s) => s.project_id === body.project_id && s.name === body.name
+            )
+          ) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({ detail: 'Site name already exists' }),
+                { status: 409 }
+              )
+            );
+          }
+          const created: MockSite = {
+            id: `site-${siteStore.length + 1}`,
+            project_id: body.project_id ?? '',
+            name: body.name ?? '',
+            boundary: body.boundary ?? [],
+          };
+          siteStore = [...siteStore, created];
+          return Promise.resolve(
+            new Response(JSON.stringify({ ...created, area_m2: 10 }), {
+              status: 201,
+            })
+          );
+        }
+        const siteMatch = url.match(/\/api\/sites\/(.+)$/);
+        if (siteMatch && init?.method === 'PATCH') {
+          const body = JSON.parse(String(init.body)) as Partial<MockSite>;
+          siteStore = siteStore.map((s) =>
+            s.id === siteMatch[1] ? { ...s, ...body } : s
+          );
+          const updated = siteStore.find((s) => s.id === siteMatch[1]);
+          return Promise.resolve(
+            new Response(JSON.stringify({ ...updated, area_m2: 10 }), {
+              status: 200,
+            })
+          );
+        }
+        if (siteMatch && init?.method === 'DELETE') {
+          siteStore = siteStore.filter((s) => s.id !== siteMatch[1]);
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        return Promise.resolve(unauthenticated());
+      })
+    );
+  }
+
+  function selectGreenValley() {
+    const nameEl = screen.getByText('Green Valley');
+    const button = nameEl.closest('button');
+    if (!button) throw new Error('project select button not found');
+    fireEvent.click(button);
+  }
+
+  it('disables Add Site until a project is selected', async () => {
+    mockWithSites();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /\+ site/i })).toBeDisabled();
+    selectGreenValley();
+    expect(screen.getByRole('button', { name: /\+ site/i })).toBeEnabled();
+  });
+
+  it('draws, names, and saves a site onto the map', async () => {
+    mockWithSites();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+    expect(screen.getByTestId('map-stub')).toHaveAttribute(
+      'data-features',
+      '1'
+    );
+
+    selectGreenValley();
+    fireEvent.click(screen.getByRole('button', { name: /\+ site/i }));
+    expect(screen.getByTestId('map-stub')).toHaveAttribute(
+      'data-drawing',
+      'true'
+    );
+
+    fireEvent.click(screen.getByTestId('sim-draw-create'));
+    expect(await screen.findByText('Name this site')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/^site name$/i), {
+      target: { value: 'North field' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /save site/i }));
+
+    await screen.findByText('Green Valley');
+    expect(screen.getByTestId('map-stub')).toHaveAttribute(
+      'data-features',
+      '2'
+    );
+    expect(screen.getByTestId('map-stub')).toHaveAttribute(
+      'data-drawing',
+      'false'
+    );
+  });
+
+  it('validates the site name before saving', async () => {
+    mockWithSites();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+
+    selectGreenValley();
+    fireEvent.click(screen.getByRole('button', { name: /\+ site/i }));
+    fireEvent.click(screen.getByTestId('sim-draw-create'));
+    fireEvent.click(screen.getByRole('button', { name: /save site/i }));
+
+    expect(
+      await screen.findByText('Site name is required')
+    ).toBeInTheDocument();
+  });
+
+  it('renames a site through the popup', async () => {
+    mockWithSites();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('sim-site-click'));
+    expect(await screen.findByText('A1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^rename$/i }));
+    fireEvent.change(screen.getByLabelText(/^site name$/i), {
+      target: { value: 'A1 renamed' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+
+    expect(await screen.findByText('A1 renamed')).toBeInTheDocument();
+  });
+
+  it('deletes a site through the popup after confirm', async () => {
+    mockWithSites();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+    expect(screen.getByTestId('map-stub')).toHaveAttribute(
+      'data-features',
+      '1'
+    );
+
+    fireEvent.click(screen.getByTestId('sim-site-click'));
+    expect(await screen.findByText('A1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^delete$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^sure\?$/i }));
+
+    await screen.findByText('Green Valley');
+    expect(screen.queryByText('A1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('map-stub')).toHaveAttribute(
+      'data-features',
+      '0'
+    );
   });
 });

@@ -10,6 +10,7 @@ interface ProjectSidebarProps {
   onCreate: (input: ProjectInput) => Promise<void>;
   onUpdate: (id: string, input: ProjectInput) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onAddSite: () => void;
 }
 
 export default function ProjectSidebar({
@@ -20,6 +21,7 @@ export default function ProjectSidebar({
   onCreate,
   onUpdate,
   onDelete,
+  onAddSite,
 }: ProjectSidebarProps) {
   const [creating, setCreating] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -40,18 +42,29 @@ export default function ProjectSidebar({
     <aside className="sidebar">
       <div className="sidebar-header">
         <h2>Projects</h2>
-        {!creating && (
+        <span className="sidebar-header-actions">
+          {!creating && (
+            <button
+              type="button"
+              className="sidebar-add"
+              onClick={() => {
+                setCreating(true);
+                setEditingId(null);
+              }}
+            >
+              + New
+            </button>
+          )}
           <button
             type="button"
             className="sidebar-add"
-            onClick={() => {
-              setCreating(true);
-              setEditingId(null);
-            }}
+            disabled={!selectedId}
+            title={selectedId ? 'Draw a new site' : 'Select a project first'}
+            onClick={onAddSite}
           >
-            + New
+            + Site
           </button>
-        )}
+        </span>
       </div>
       {creating && (
         <ProjectForm
