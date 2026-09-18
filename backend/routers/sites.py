@@ -3,7 +3,15 @@ import hashlib
 import json
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Response,
+    status,
+)
 from geoalchemy2 import Geography, WKTElement
 from geoalchemy2 import functions as geo_func
 from shapely import wkt as shapely_wkt
@@ -13,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import esa
 import geo
-from database import get_db
+from database import SessionLocal, get_db
 from models import Project, Site, SiteAnalyticsCache, User
 from routers.auth import get_current_user
 from schemas import SiteAnalyticsOut, SiteCreate, SiteOut, SiteUpdate
@@ -158,6 +166,7 @@ async def list_sites(
 @router.post("", response_model=SiteOut, status_code=status.HTTP_201_CREATED)
 async def create_site(
     payload: SiteCreate,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> SiteOut:
@@ -178,7 +187,70 @@ async def create_site(
             detail="Site name already exists in this project",
         ) from None
     await db.refresh(site)
-    return await _site_out(db, site)
+    out = await _site_out(db, site)
+    # Warm the analytics cache in the background so the panel is usually
+    # instant by the time it is opened. Failures only log; the panel
+    # falls back to computing on open.
+    background_tasks.add_task(_warm_site_cache, str(site.id))
+    return out
+
+
+def _boundary_hash(wkt: str) -> str:
+    return hashlib.sha256(wkt.encode()).hexdigest()
+
+
+async def _warm_site_cache(site_id: str) -> None:
+    """Compute and store one site's analytics outside any request."""
+    import logging
+
+    log = logging.getLogger(__name__)
+    try:
+        async with SessionLocal() as session:
+            wkt = (
+                await session.execute(
+                    select(geo_func.ST_AsText(Site.boundary)).where(
+                        Site.id == uuid.UUID(site_id)
+                    )
+                )
+            ).scalar_one_or_none()
+            if wkt is None:
+                return
+            bhash = _boundary_hash(str(wkt))
+            existing = (
+                await session.execute(
+                    select(SiteAnalyticsCache).where(
+                        SiteAnalyticsCache.site_id == uuid.UUID(site_id),
+                        SiteAnalyticsCache.boundary_hash == bhash,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                return
+            boundary = shapely_wkt.loads(str(wkt)).__geo_interface__
+            zonal = await esa.zonal(boundary)
+            payload = {
+                "years": zonal["years"],
+                "means": zonal["means"],
+                "counts": zonal["counts"],
+                "hist_year": zonal["hist_year"],
+                "hist_edges": zonal["hist_edges"],
+                "hist_counts": zonal["hist_counts"],
+            }
+            await session.execute(
+                delete(SiteAnalyticsCache).where(
+                    SiteAnalyticsCache.site_id == uuid.UUID(site_id)
+                )
+            )
+            session.add(
+                SiteAnalyticsCache(
+                    site_id=uuid.UUID(site_id),
+                    boundary_hash=bhash,
+                    payload=payload,
+                )
+            )
+            await session.commit()
+    except Exception as exc:  # warmer must never fail the request
+        log.warning("Analytics warm-up failed for site %s: %r", site_id, exc)
 
 
 @router.get("/{site_id}", response_model=SiteOut)
@@ -218,7 +290,7 @@ async def site_analytics(
     misses: list[tuple[uuid.UUID, str, dict]] = []
     for sibling in sibling_list:
         wkt = wkts[sibling.id]
-        bhash = hashlib.sha256(wkt.encode()).hexdigest()
+        bhash = _boundary_hash(str(wkt))
         cached = (
             await db.execute(
                 select(SiteAnalyticsCache).where(

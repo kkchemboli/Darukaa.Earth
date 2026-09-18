@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 import rasterio
@@ -135,6 +137,41 @@ def test_zonal_aggregates_years_and_histogram(tmp_path):
     assert out["hist_year"] == 2021
     assert sum(out["hist_counts"]) == 9
     assert len(out["hist_edges"]) == len(out["hist_counts"]) + 1
+
+
+def test_local_tile_uses_cache_without_fetch(tmp_path, monkeypatch):
+    monkeypatch.setattr(esa, "CACHE_DIR", tmp_path)
+    dest = tmp_path / "2020" / esa.tile_name(75, 25, 2020)
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(b"fake-tif")
+    calls: list = []
+    out = esa.local_tile_or_url(
+        2020, 70, 20, fetch=lambda url, path: calls.append((url, path))
+    )
+    assert out == str(dest)
+    assert calls == []
+
+
+def test_local_tile_downloads_on_miss(tmp_path, monkeypatch):
+    monkeypatch.setattr(esa, "CACHE_DIR", tmp_path)
+
+    def fake_fetch(url, dest):
+        assert url.endswith(".tif")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"fake-tif")
+
+    out = esa.local_tile_or_url(2020, 70, 20, fetch=fake_fetch)
+    assert Path(out).exists()
+
+
+def test_local_tile_falls_back_to_range_reads(tmp_path, monkeypatch):
+    monkeypatch.setattr(esa, "CACHE_DIR", tmp_path)
+
+    def bad_fetch(url, dest):
+        raise RuntimeError("no network")
+
+    out = esa.local_tile_or_url(2020, 70, 20, fetch=bad_fetch)
+    assert out.startswith("/vsicurl/")
 
 
 def asyncio_run(coro):

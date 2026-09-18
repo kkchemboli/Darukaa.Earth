@@ -3,14 +3,14 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 import geo
 from database import get_db
 from main import create_app
-from models import Base, User
+from models import Base, SiteAnalyticsCache, User
 from tests.conftest import _run
 
 TEST_PG_URL = os.getenv(
@@ -50,12 +50,18 @@ needs_postgres = pytest.mark.skipif(
 
 
 @pytest.fixture()
-def pg_client():
+def pg_client(monkeypatch):
     # NullPool: every checkout opens a fresh connection in the *current*
     # event loop, so setup (loop A), TestClient requests (loop B) and
     # teardown (loop C) never share loop-bound asyncpg connections.
     engine = create_async_engine(TEST_PG_URL, poolclass=NullPool)
     TestSession = async_sessionmaker(engine, expire_on_commit=False)
+
+    # Site creation warms the analytics cache in the background: keep all
+    # zonal compute stubbed (no CEDA in tests) and point the warmer at the
+    # test database. Per-test monkeypatching still overrides the stub.
+    monkeypatch.setattr("routers.sites.SessionLocal", TestSession)
+    monkeypatch.setattr("esa.zonal", _stub_zonal())
 
     async def _init():
         async with engine.begin() as conn:
@@ -345,6 +351,7 @@ def test_site_analytics_caches_per_boundary(pg_client, monkeypatch):
     _register(pg_client, "cache")
     project = _project(pg_client, "Cached")
     site = _site(pg_client, project["id"], "Plot A")
+    _clear_cache(pg_client, site["id"])
     calls: list = []
     monkeypatch.setattr("esa.zonal", _stub_zonal(calls))
 
@@ -373,6 +380,7 @@ def test_site_analytics_empty_clip(pg_client, monkeypatch):
     _register(pg_client, "emptyclip")
     project = _project(pg_client, "Ocean")
     site = _site(pg_client, project["id"], "Nowhere")
+    _clear_cache(pg_client, site["id"])
     monkeypatch.setattr("esa.zonal", _stub_zonal(payload=EMPTY_ZONAL))
 
     body = pg_client.get(f"/api/sites/{site['id']}/analytics").json()
@@ -408,3 +416,62 @@ def test_site_analytics_rejects_foreign_site(pg_client):
     _register(pg_client, "analytics-stranger")
     response = pg_client.get(f"/api/sites/{site['id']}/analytics")
     assert response.status_code == 404
+
+
+def _read_cache(client: TestClient, site_id: str):
+
+    async def _fetch():
+        factory = client.app.state.test_session_factory
+        async with factory() as session:
+            row = (
+                await session.execute(
+                    select(SiteAnalyticsCache).where(
+                        SiteAnalyticsCache.site_id == uuid.UUID(site_id)
+                    )
+                )
+            ).scalar_one_or_none()
+            if row is not None:
+                session.expunge(row)
+            return row
+
+    return _run(_fetch())
+
+
+def _clear_cache(client: TestClient, site_id: str) -> None:
+    """Remove warmer-written rows so a per-test stub takes effect."""
+
+    async def _delete():
+        factory = client.app.state.test_session_factory
+        async with factory() as session:
+            await session.execute(
+                delete(SiteAnalyticsCache).where(
+                    SiteAnalyticsCache.site_id == uuid.UUID(site_id)
+                )
+            )
+            await session.commit()
+
+    _run(_delete())
+
+
+@needs_postgres
+def test_create_warms_analytics_cache(pg_client):
+    _register(pg_client, "warm")
+    project = _project(pg_client, "Warm")
+    site = _site(pg_client, project["id"], "Warm site")
+    row = _read_cache(pg_client, site["id"])
+    assert row is not None
+    assert row.payload["years"] == [2020, 2021]
+    assert row.payload["means"] == [10.0, 12.0]
+
+
+@needs_postgres
+def test_warmer_failure_still_returns_201(pg_client, monkeypatch):
+    async def boom(boundary, years=None, open_fn=None, fetch=None):
+        raise RuntimeError("CEDA is down")
+
+    monkeypatch.setattr("esa.zonal", boom)
+    _register(pg_client, "warmfail")
+    project = _project(pg_client, "WarmFail")
+    site = _site(pg_client, project["id"], "Warm site")
+    assert site["id"]
+    assert _read_cache(pg_client, site["id"]) is None

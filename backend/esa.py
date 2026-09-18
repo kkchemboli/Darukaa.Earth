@@ -12,7 +12,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
+from pathlib import Path
 
+import httpx
 import numpy as np
 import rasterio
 from rasterio.errors import WindowError
@@ -27,6 +30,10 @@ YEARS = [2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012] + list(range(2015, 2025
 
 HIST_BINS = 12
 
+CACHE_DIR = Path(
+    os.getenv("TREEMAP_CACHE_DIR", Path(__file__).parent / "data" / "treemap")
+)
+
 
 def tile_name(lon: float, lat: float, year: int) -> str:
     """Tile filename for a lon/lat. Number is the UPPER edge for latitude."""
@@ -39,6 +46,38 @@ def tile_name(lon: float, lat: float, year: int) -> str:
 
 def tile_url(lon: float, lat: float, year: int) -> str:
     return f"{BASE_URL}/{year}/{tile_name(lon, lat, year)}"
+
+
+def _fetch_tile(url: str, dest: Path) -> None:
+    with httpx.stream("GET", url, follow_redirects=True, timeout=120) as resp:
+        resp.raise_for_status()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with open(dest, "wb") as fh:
+            for chunk in resp.iter_bytes(chunk_size=1 << 20):
+                fh.write(chunk)
+    log.info("Cached tile %s (%.1f MB)", dest.name, dest.stat().st_size / 1e6)
+
+
+def local_tile_or_url(year: int, lon0: int, lat0: int, fetch=None) -> str:
+    """Local cached tile path, downloading once; ``/vsicurl`` URL on failure.
+
+    Tiles are shared across all polygons in the region, so the download
+    cost is paid once per tile+year (until ephemeral disk resets, which
+    just re-triggers a normal download). ``fetch`` injects the downloader
+    for tests.
+    """
+    dest = CACHE_DIR / str(year) / tile_name(lon0 + 5, lat0 + 5, year)
+    if dest.exists():
+        return str(dest)
+    download = fetch or _fetch_tile
+    try:
+        download(tile_url(lon0 + 5, lat0 + 5, year), dest)
+    except Exception as exc:
+        log.warning("Tile download failed, falling back to range reads: %r", exc)
+        if dest.exists():
+            dest.unlink(missing_ok=True)
+        return f"/vsicurl/{tile_url(lon0 + 5, lat0 + 5, year)}"
+    return str(dest)
 
 
 def covering_tiles(bbox: tuple[float, float, float, float]) -> list[tuple[int, int]]:
@@ -103,17 +142,23 @@ def _pixels_in_polygon(src, boundary: dict) -> list[np.ndarray]:
     return [flat] if flat.size else []
 
 
-def _read_year(boundary: dict, year: int, open_fn=None) -> tuple[int, float, int]:
+def _read_year(
+    boundary: dict, year: int, open_fn=None, fetch=None
+) -> tuple[int, float, int]:
     """Return (year, mean AGB Mg/ha, pixel count) for one vintage.
 
     ``open_fn`` injects the raster opener (real ``rasterio.open`` in prod,
     a fixture-backed stub in tests) so no network is needed to test.
+    Without ``open_fn``, tiles resolve through the local disk cache.
     """
     bbox = _bbox(boundary)
     opener = open_fn or rasterio.open
     values: list[np.ndarray] = []
     for lon0, lat0 in covering_tiles(bbox):
-        url = f"/vsicurl/{tile_url(lon0 + 5, lat0 + 5, year)}"
+        if open_fn is not None:
+            url = f"/vsicurl/{tile_url(lon0 + 5, lat0 + 5, year)}"
+        else:
+            url = local_tile_or_url(year, lon0, lat0, fetch=fetch)
         with opener(url) as src:
             values.extend(_pixels_in_polygon(src, boundary))
     if not values:
@@ -123,13 +168,16 @@ def _read_year(boundary: dict, year: int, open_fn=None) -> tuple[int, float, int
 
 
 def _histogram(
-    boundary: dict, year: int, open_fn=None
+    boundary: dict, year: int, open_fn=None, fetch=None
 ) -> tuple[list[float], list[int]]:
     """Value distribution for one vintage (latest year with data)."""
     opener = open_fn or rasterio.open
     values: list[np.ndarray] = []
     for lon0, lat0 in covering_tiles(_bbox(boundary)):
-        url = f"/vsicurl/{tile_url(lon0 + 5, lat0 + 5, year)}"
+        if open_fn is not None:
+            url = f"/vsicurl/{tile_url(lon0 + 5, lat0 + 5, year)}"
+        else:
+            url = local_tile_or_url(year, lon0, lat0, fetch=fetch)
         with opener(url) as src:
             values.extend(_pixels_in_polygon(src, boundary))
     if not values:
@@ -140,7 +188,9 @@ def _histogram(
     return [round(float(e), 2) for e in edges], [int(c) for c in counts]
 
 
-async def zonal(boundary: dict, years: list[int] | None = None, open_fn=None) -> dict:
+async def zonal(
+    boundary: dict, years: list[int] | None = None, open_fn=None, fetch=None
+) -> dict:
     """Concurrent per-vintage means + histogram for the latest data year.
 
     A failed vintage (corrupt tile, transient CEDA error) is excluded with
@@ -148,7 +198,10 @@ async def zonal(boundary: dict, years: list[int] | None = None, open_fn=None) ->
     """
     years = years if years is not None else YEARS
     results = await asyncio.gather(
-        *(asyncio.to_thread(_read_year, boundary, year, open_fn) for year in years),
+        *(
+            asyncio.to_thread(_read_year, boundary, year, open_fn, fetch)
+            for year in years
+        ),
         return_exceptions=True,
     )
     ok: list[tuple[int, float, int]] = []
@@ -161,7 +214,9 @@ async def zonal(boundary: dict, years: list[int] | None = None, open_fn=None) ->
     counts = {year: count for year, _, count in ok}
     kept = [year for year in years if year in means]
     hist_year = next((year for year in reversed(kept) if counts.get(year, 0)), None)
-    edges, hist = _histogram(boundary, hist_year, open_fn) if hist_year else ([], [])
+    edges, hist = (
+        _histogram(boundary, hist_year, open_fn, fetch) if hist_year else ([], [])
+    )
     return {
         "years": kept,
         "means": [means[year] for year in kept],
