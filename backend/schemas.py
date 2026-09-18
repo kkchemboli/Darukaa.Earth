@@ -89,3 +89,8 @@ class SiteAnalyticsOut(BaseModel):
     hist_edges: list[float]
     hist_counts: list[int]
     summary: AnalyticsSummary
+    site_area_m2: float
+    project_area_m2: float
+    area_share_pct: float
+    project_carbon_total: float
+    carbon_share_pct: float
