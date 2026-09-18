@@ -48,3 +48,25 @@ class ProjectOut(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class SiteCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    project_id: uuid.UUID
+    boundary: dict
+
+
+class SiteUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    project_id: uuid.UUID | None = None
+    boundary: dict | None = None
+
+
+class SiteOut(BaseModel):
+    id: uuid.UUID
+    project_id: uuid.UUID
+    name: str
+    boundary: dict
+    area_m2: float
+    created_at: datetime
+    updated_at: datetime

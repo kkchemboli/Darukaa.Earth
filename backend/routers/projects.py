@@ -1,12 +1,12 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from models import Project, User
+from models import Project, Site, User
 from routers.auth import get_current_user
 from schemas import ProjectCreate, ProjectOut, ProjectUpdate
 
@@ -51,6 +51,21 @@ async def _get_owned_project(
     return project
 
 
+async def _site_counts(
+    db: AsyncSession, project_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, int]:
+    if not project_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(Site.project_id, func.count(Site.id))
+            .where(Site.project_id.in_(project_ids))
+            .group_by(Site.project_id)
+        )
+    ).all()
+    return {project_id: count for project_id, count in rows}
+
+
 @router.get("", response_model=list[ProjectOut])
 async def list_projects(
     current_user: User = Depends(get_current_user),
@@ -63,7 +78,9 @@ async def list_projects(
             .order_by(Project.created_at)
         )
     ).scalars()
-    return [_to_out(project) for project in rows]
+    projects = list(rows)
+    counts = await _site_counts(db, [p.id for p in projects])
+    return [_to_out(project, counts.get(project.id, 0)) for project in projects]
 
 
 @router.post("", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
@@ -89,7 +106,8 @@ async def create_project(
             detail="Project name already exists",
         ) from None
     await db.refresh(project)
-    return _to_out(project)
+    counts = await _site_counts(db, [project.id])
+    return _to_out(project, counts.get(project.id, 0))
 
 
 @router.get("/{project_id}", response_model=ProjectOut)
@@ -98,7 +116,9 @@ async def get_project(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ProjectOut:
-    return _to_out(await _get_owned_project(project_id, current_user, db))
+    project = await _get_owned_project(project_id, current_user, db)
+    counts = await _site_counts(db, [project.id])
+    return _to_out(project, counts.get(project.id, 0))
 
 
 @router.patch("/{project_id}", response_model=ProjectOut)
@@ -127,7 +147,8 @@ async def update_project(
             detail="Project name already exists",
         ) from None
     await db.refresh(project)
-    return _to_out(project)
+    counts = await _site_counts(db, [project.id])
+    return _to_out(project, counts.get(project.id, 0))
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)

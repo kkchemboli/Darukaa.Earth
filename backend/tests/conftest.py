@@ -5,18 +5,53 @@ os.environ["SKIP_DB_INIT"] = "1"
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from database import get_db
 from main import create_app
-from models import Base
+from models import Base, Project, User
 
 TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
 
 
 def _run(coro):
     return asyncio.get_event_loop_policy().new_event_loop().run_until_complete(coro)
+
+
+async def _create_tables(conn):
+    # Geometry columns need SpatiaLite/PostGIS DDL that stock SQLite lacks,
+    # so create the spatial table as a plain-TEXT stand-in. SQLite tests
+    # never insert boundaries; project routes only COUNT() sites.
+    await conn.run_sync(
+        Base.metadata.create_all, tables=[User.__table__, Project.__table__]
+    )
+    await conn.execute(
+        text("""
+        CREATE TABLE IF NOT EXISTS sites (
+            id CHAR(32) NOT NULL,
+            project_id CHAR(32) NOT NULL REFERENCES projects (id)
+                ON DELETE CASCADE,
+            name VARCHAR(255) NOT NULL,
+            boundary TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            PRIMARY KEY (id),
+            CONSTRAINT uq_sites_project_name UNIQUE (project_id, name)
+        )
+        """)
+    )
+    await conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_sites_project_id ON sites (project_id)")
+    )
+
+
+async def _drop_tables(conn):
+    await conn.execute(text("DROP TABLE IF EXISTS sites"))
+    await conn.run_sync(
+        Base.metadata.drop_all, tables=[Project.__table__, User.__table__]
+    )
 
 
 @pytest.fixture()
@@ -30,7 +65,7 @@ def client():
 
     async def _init():
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            await _create_tables(conn)
 
     _run(_init())
 
@@ -49,7 +84,7 @@ def client():
 
     async def _dispose():
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
+            await _drop_tables(conn)
         await engine.dispose()
 
     _run(_dispose())
