@@ -20,3 +20,31 @@ class UserOut(BaseModel):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+HEX_COLOR_PATTERN = r"^#[0-9a-fA-F]{6}$"
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    description: str = Field(default="", max_length=2000)
+    color: str = Field(default="#3b82f6", pattern=HEX_COLOR_PATTERN)
+
+
+class ProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
+    color: str | None = Field(default=None, pattern=HEX_COLOR_PATTERN)
+
+
+class ProjectOut(BaseModel):
+    id: uuid.UUID
+    owner_id: uuid.UUID
+    name: str
+    description: str
+    color: str
+    site_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}

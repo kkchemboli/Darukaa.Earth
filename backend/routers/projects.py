@@ -1,0 +1,142 @@
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from database import get_db
+from models import Project, User
+from routers.auth import get_current_user
+from schemas import ProjectCreate, ProjectOut, ProjectUpdate
+
+router = APIRouter(prefix="/api/projects", tags=["projects"])
+
+
+def _to_out(project: Project, site_count: int = 0) -> ProjectOut:
+    return ProjectOut(
+        id=project.id,
+        owner_id=project.owner_id,
+        name=project.name,
+        description=project.description,
+        color=project.color,
+        site_count=site_count,
+        created_at=project.created_at,
+        updated_at=project.updated_at,
+    )
+
+
+async def _ensure_name_available(
+    name: str, user: User, db: AsyncSession, exclude_id: uuid.UUID | None = None
+) -> None:
+    query = select(Project).where(Project.owner_id == user.id, Project.name == name)
+    if exclude_id is not None:
+        query = query.where(Project.id != exclude_id)
+    existing = (await db.execute(query)).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Project name already exists",
+        )
+
+
+async def _get_owned_project(
+    project_id: uuid.UUID, user: User, db: AsyncSession
+) -> Project:
+    project = await db.get(Project, project_id)
+    if project is None or project.owner_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Project not found"
+        )
+    return project
+
+
+@router.get("", response_model=list[ProjectOut])
+async def list_projects(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[ProjectOut]:
+    rows = (
+        await db.execute(
+            select(Project)
+            .where(Project.owner_id == current_user.id)
+            .order_by(Project.created_at)
+        )
+    ).scalars()
+    return [_to_out(project) for project in rows]
+
+
+@router.post("", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
+async def create_project(
+    payload: ProjectCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ProjectOut:
+    await _ensure_name_available(payload.name, current_user, db)
+    project = Project(
+        owner_id=current_user.id,
+        name=payload.name,
+        description=payload.description,
+        color=payload.color,
+    )
+    db.add(project)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Project name already exists",
+        ) from None
+    await db.refresh(project)
+    return _to_out(project)
+
+
+@router.get("/{project_id}", response_model=ProjectOut)
+async def get_project(
+    project_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ProjectOut:
+    return _to_out(await _get_owned_project(project_id, current_user, db))
+
+
+@router.patch("/{project_id}", response_model=ProjectOut)
+async def update_project(
+    project_id: uuid.UUID,
+    payload: ProjectUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ProjectOut:
+    project = await _get_owned_project(project_id, current_user, db)
+    if payload.name is not None:
+        await _ensure_name_available(
+            payload.name, current_user, db, exclude_id=project.id
+        )
+        project.name = payload.name
+    if payload.description is not None:
+        project.description = payload.description
+    if payload.color is not None:
+        project.color = payload.color
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Project name already exists",
+        ) from None
+    await db.refresh(project)
+    return _to_out(project)
+
+
+@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_project(
+    project_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    project = await _get_owned_project(project_id, current_user, db)
+    await db.delete(project)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
