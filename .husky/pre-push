@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+echo "▶ Running backend tests..."
+cd "$(git rev-parse --show-toplevel)/backend"
+.venv/bin/pytest
+
+echo "▶ Running frontend tests..."
+cd "$(git rev-parse --show-toplevel)/frontend"
+npm run test

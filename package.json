@@ -1,0 +1,29 @@
+{
+  "name": "darukaa-earth",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "husky": "^9.0.11",
+    "lint-staged": "^15.2.0",
+    "prettier": "^3.2.5"
+  },
+  "lint-staged": {
+    "frontend/**/*.{js,jsx,ts,tsx}": [
+      "prettier --write",
+      "bash -c 'cd frontend && ./node_modules/.bin/eslint --fix --no-error-on-unmatched-pattern \"$@\"' --"
+    ],
+    "frontend/**/*.{json,css,md,html}": [
+      "prettier --write"
+    ],
+    "frontend/.prettierrc": [
+      "prettier --write"
+    ],
+    "backend/**/*.py": [
+      "backend/.venv/bin/ruff format",
+      "backend/.venv/bin/ruff check --fix"
+    ]
+  }
+}
