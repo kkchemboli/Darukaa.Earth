@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import MapView, { type ClickedSite } from '../components/MapView';
-import ProjectSidebar from '../components/ProjectSidebar';
+import ProjectSidebar, { type SidebarSite } from '../components/ProjectSidebar';
 import SiteDraftForm from '../components/SiteDraftForm';
 import SitePopup, { type SelectedSite } from '../components/SitePopup';
 import { useAuth } from '../context/useAuth';
@@ -11,6 +11,7 @@ import {
   type ProjectInput,
   type SiteFeatureCollection,
 } from '../lib/api';
+import { centroidOf } from '../lib/geo';
 
 const EMPTY_SITES: SiteFeatureCollection = {
   type: 'FeatureCollection',
@@ -25,11 +26,21 @@ export default function Dashboard() {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     null
   );
+  const [selectedSiteId, setSelectedSiteId] = useState<string | null>(null);
   const [selectedSite, setSelectedSite] = useState<SelectedSite | null>(null);
   const [drawing, setDrawing] = useState(false);
   const [draft, setDraft] = useState<number[][][] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const sitesByProject = useMemo<Record<string, SidebarSite[]>>(() => {
+    const grouped: Record<string, SidebarSite[]> = {};
+    for (const feature of sites.features) {
+      const { id, name, project_id } = feature.properties;
+      (grouped[project_id] ??= []).push({ id, name });
+    }
+    return grouped;
+  }, [sites]);
 
   useEffect(() => {
     let cancelled = false;
@@ -65,7 +76,9 @@ export default function Dashboard() {
   }
 
   function handleSiteClick(site: ClickedSite) {
-    setSelectedProjectId(site.projectId);
+    // Site selection is exclusive: siblings go dim.
+    setSelectedProjectId(null);
+    setSelectedSiteId(site.siteId);
     setSelectedSite({
       id: site.siteId,
       name: site.name,
@@ -74,6 +87,53 @@ export default function Dashboard() {
       latitude: site.latitude,
     });
   }
+
+  function handleProjectSelect(id: string | null) {
+    setSelectedProjectId(id);
+    setSelectedSiteId(null);
+    setSelectedSite(null);
+  }
+
+  function handleEmptyMapClick() {
+    setSelectedSiteId(null);
+    setSelectedSite(null);
+  }
+
+  function handleSiteSelect(projectId: string, siteId: string) {
+    const feature = sites.features.find((f) => f.properties.id === siteId);
+    if (!feature) return;
+    const { longitude, latitude } = centroidOf(feature.geometry.coordinates);
+    setSelectedProjectId(null);
+    setSelectedSiteId(siteId);
+    setSelectedSite({
+      id: siteId,
+      name: feature.properties.name,
+      projectId,
+      longitude,
+      latitude,
+    });
+  }
+
+  // Esc ladder: draft form -> drawing -> popup/site -> project selection.
+  // (Sidebar create/edit forms handle their own Escape.)
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return;
+      if (draft) {
+        setDrawing(false);
+        setDraft(null);
+      } else if (drawing) {
+        setDrawing(false);
+      } else if (selectedSiteId) {
+        setSelectedSiteId(null);
+        setSelectedSite(null);
+      } else if (selectedProjectId) {
+        setSelectedProjectId(null);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [draft, drawing, selectedSiteId, selectedProjectId]);
 
   function handleAddSite() {
     if (!selectedProjectId) {
@@ -130,6 +190,7 @@ export default function Dashboard() {
     setError(null);
     try {
       await api.sites.remove(id);
+      setSelectedSiteId(null);
       setSelectedSite(null);
       await refreshSites();
       await refreshProjects();
@@ -146,6 +207,8 @@ export default function Dashboard() {
       const created = await api.projects.create(input);
       setProjects((prev) => [...prev, created]);
       setSelectedProjectId(created.id);
+      setSelectedSiteId(null);
+      setSelectedSite(null);
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Create failed';
       setError(message);
@@ -171,6 +234,8 @@ export default function Dashboard() {
       await api.projects.remove(id);
       setProjects((prev) => prev.filter((p) => p.id !== id));
       setSelectedProjectId((prev) => (prev === id ? null : prev));
+      setSelectedSiteId(null);
+      setSelectedSite(null);
       // Deleting a project cascades to its sites server-side.
       await refreshSites();
     } catch (e) {
@@ -201,9 +266,12 @@ export default function Dashboard() {
       <div className="dashboard-body">
         <ProjectSidebar
           projects={projects}
+          sitesByProject={sitesByProject}
           selectedId={selectedProjectId}
+          selectedSiteId={selectedSiteId}
           loading={loading}
-          onSelect={setSelectedProjectId}
+          onSelect={handleProjectSelect}
+          onSiteSelect={handleSiteSelect}
           onCreate={handleCreate}
           onUpdate={handleUpdate}
           onDelete={handleDelete}
@@ -214,7 +282,9 @@ export default function Dashboard() {
             sites={sites}
             projects={projects}
             selectedProjectId={selectedProjectId}
+            selectedSiteId={selectedSiteId}
             onSiteClick={handleSiteClick}
+            onEmptyClick={handleEmptyMapClick}
             drawing={drawing}
             onDrawCreate={(polygon) => setDraft(polygon.coordinates)}
             onDrawDelete={() => setDraft(null)}
@@ -225,7 +295,10 @@ export default function Dashboard() {
                   projectName={selectedSiteProject?.name ?? ''}
                   onRename={handleRenameSite}
                   onDelete={handleDeleteSite}
-                  onClose={() => setSelectedSite(null)}
+                  onClose={() => {
+                    setSelectedSiteId(null);
+                    setSelectedSite(null);
+                  }}
                 />
               )
             }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +17,7 @@ vi.mock('../components/MapView', () => ({
     sites: { features: unknown[] };
     projects: Array<{ id: string }>;
     drawing: boolean;
+    selectedSiteId: string | null;
     popup?: ReactNode;
     onSiteClick: (s: {
       siteId: string;
@@ -25,6 +26,7 @@ vi.mock('../components/MapView', () => ({
       longitude: number;
       latitude: number;
     }) => void;
+    onEmptyClick: () => void;
     onDrawCreate: (p: { coordinates: number[][][] }) => void;
   }) => {
     const first = props.projects[0];
@@ -33,6 +35,7 @@ vi.mock('../components/MapView', () => ({
         data-testid="map-stub"
         data-drawing={String(props.drawing)}
         data-features={props.sites.features.length}
+        data-site={props.selectedSiteId ?? ''}
       >
         {first && (
           <button
@@ -50,6 +53,12 @@ vi.mock('../components/MapView', () => ({
             site
           </button>
         )}
+        <button
+          data-testid="sim-empty-click"
+          onClick={() => props.onEmptyClick()}
+        >
+          empty
+        </button>
         <button
           data-testid="sim-draw-create"
           onClick={() =>
@@ -126,6 +135,13 @@ function renderDashboard() {
       </AuthProvider>
     </MemoryRouter>
   );
+}
+
+function selectGreenValley() {
+  const nameEl = screen.getByText('Green Valley');
+  const button = nameEl.closest('button');
+  if (!button) throw new Error('project select button not found');
+  fireEvent.click(button);
 }
 
 afterEach(() => {
@@ -438,13 +454,6 @@ describe('Dashboard site flows', () => {
     );
   }
 
-  function selectGreenValley() {
-    const nameEl = screen.getByText('Green Valley');
-    const button = nameEl.closest('button');
-    if (!button) throw new Error('project select button not found');
-    fireEvent.click(button);
-  }
-
   it('disables Add Site until a project is selected', async () => {
     mockWithSites();
     renderDashboard();
@@ -541,6 +550,112 @@ describe('Dashboard site flows', () => {
     expect(screen.getByTestId('map-stub')).toHaveAttribute(
       'data-features',
       '0'
+    );
+  });
+
+  it('expands a project to list its sites', async () => {
+    mockWithSites();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+    expect(screen.queryByText('A1')).not.toBeInTheDocument();
+
+    selectGreenValley();
+    expect(await screen.findByText('A1')).toBeInTheDocument();
+  });
+
+  it('selecting a site clears the project and marks only the site', async () => {
+    mockWithSites();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+
+    selectGreenValley();
+    expect(await screen.findByText('A1')).toBeInTheDocument();
+
+    const rowButton = screen.getByText('Green Valley').closest('button');
+    if (!rowButton) throw new Error('project select button not found');
+    fireEvent.click(screen.getByText('A1'));
+    expect(screen.getByTestId('map-stub')).toHaveAttribute('data-site', 's1');
+    // Project emphasis cleared: its row is no longer pressed
+    expect(rowButton).toHaveAttribute('aria-pressed', 'false');
+    expect(
+      within(screen.getByTestId('popup-stub')).getByText('A1')
+    ).toBeInTheDocument();
+  });
+
+  it('empty map click clears the site selection', async () => {
+    mockWithSites();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('sim-site-click'));
+    expect(screen.getByTestId('map-stub')).toHaveAttribute('data-site', 's1');
+
+    fireEvent.click(screen.getByTestId('sim-empty-click'));
+    expect(screen.getByTestId('map-stub')).toHaveAttribute('data-site', '');
+  });
+
+  it('subdues the New button inside a project', async () => {
+    mockWithSites();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+
+    expect(
+      screen.getByRole('button', { name: /^\+ new$/i }).className
+    ).not.toMatch(/plain/);
+
+    selectGreenValley();
+    expect(screen.getByRole('button', { name: /^\+ new$/i }).className).toMatch(
+      /plain/
+    );
+  });
+
+  it('walks the Esc ladder back out', async () => {
+    mockWithSites();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+
+    // Project level
+    selectGreenValley();
+    const nameEl = screen.getByText('Green Valley');
+    expect(nameEl.closest('button')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(nameEl.closest('button')).toHaveAttribute('aria-pressed', 'false');
+
+    // Popup level
+    fireEvent.click(screen.getByTestId('sim-site-click'));
+    expect(screen.getByTestId('popup-stub')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('popup-stub')).not.toBeInTheDocument();
+
+    // Drawing level
+    selectGreenValley();
+    fireEvent.click(screen.getByRole('button', { name: /\+ site/i }));
+    expect(screen.getByTestId('map-stub')).toHaveAttribute(
+      'data-drawing',
+      'true'
+    );
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByTestId('map-stub')).toHaveAttribute(
+      'data-drawing',
+      'false'
+    );
+  });
+
+  it('Esc cancels the draft form first', async () => {
+    mockWithSites();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+
+    selectGreenValley();
+    fireEvent.click(screen.getByRole('button', { name: /\+ site/i }));
+    fireEvent.click(screen.getByTestId('sim-draw-create'));
+    expect(await screen.findByText('Name this site')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByText('Name this site')).not.toBeInTheDocument();
+    expect(screen.getByTestId('map-stub')).toHaveAttribute(
+      'data-drawing',
+      'false'
     );
   });
 });

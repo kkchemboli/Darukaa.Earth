@@ -17,7 +17,9 @@ interface MapViewProps {
   sites: SiteFeatureCollection;
   projects: Project[];
   selectedProjectId: string | null;
+  selectedSiteId: string | null;
   onSiteClick: (site: ClickedSite) => void;
+  onEmptyClick: () => void;
   drawing: boolean;
   onDrawCreate: (polygon: DrawnPolygon) => void;
   onDrawDelete: () => void;
@@ -31,7 +33,9 @@ export default function MapView({
   sites,
   projects,
   selectedProjectId,
+  selectedSiteId,
   onSiteClick,
+  onEmptyClick,
   drawing,
   onDrawCreate,
   onDrawDelete,
@@ -48,23 +52,35 @@ export default function MapView({
   }
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
-  const selectedFeatures = selectedProjectId
-    ? sites.features.filter(
-        (f) => f.properties.project_id === selectedProjectId
-      )
-    : [];
-  const dimmedFeatures = selectedProjectId
-    ? sites.features.filter(
-        (f) => f.properties.project_id !== selectedProjectId
-      )
-    : sites.features;
+  const emphasizedColor =
+    selectedSiteId != null
+      ? (sites.features.find((f) => f.properties.id === selectedSiteId)
+          ?.properties.color ?? '#3b82f6')
+      : (selectedProject?.color ?? '#3b82f6');
+
+  const isEmphasized = (projectId: string, siteId: string) => {
+    if (selectedSiteId != null) return siteId === selectedSiteId;
+    if (selectedProjectId != null) return projectId === selectedProjectId;
+    return false;
+  };
+  const emphasizedFeatures = sites.features.filter((f) =>
+    isEmphasized(f.properties.project_id, f.properties.id)
+  );
+  const dimmedFeatures = sites.features.filter(
+    (f) => !isEmphasized(f.properties.project_id, f.properties.id)
+  );
 
   function handleClick(e: MapMouseEvent) {
+    // Stray clicks must not reselect while drawing a new site.
+    if (drawing) return;
     const feature = e.features?.[0] as
       | { properties?: { id?: unknown; name?: unknown; project_id?: unknown } }
       | undefined;
     const projectId = feature?.properties?.project_id;
-    if (typeof projectId !== 'string') return;
+    if (typeof projectId !== 'string') {
+      onEmptyClick();
+      return;
+    }
     onSiteClick({
       siteId: String(feature?.properties?.id ?? ''),
       projectId,
@@ -81,7 +97,7 @@ export default function MapView({
       mapStyle="mapbox://styles/mapbox/streets-v12"
       style={{ width: '100%', height: '100%' }}
       attributionControl={false}
-      interactiveLayerIds={['sites-dim-fill', 'sites-selected-fill']}
+      interactiveLayerIds={['sites-dim-fill', 'sites-emphasized-fill']}
       onClick={handleClick}
     >
       <Source
@@ -104,25 +120,25 @@ export default function MapView({
           }}
         />
       </Source>
-      {selectedProject && (
+      {(selectedProjectId != null || selectedSiteId != null) && (
         <Source
-          id="sites-selected"
+          id="sites-emphasized"
           type="geojson"
-          data={{ ...sites, features: selectedFeatures }}
+          data={{ ...sites, features: emphasizedFeatures }}
         >
           <Layer
-            id="sites-selected-fill"
+            id="sites-emphasized-fill"
             type="fill"
             paint={{
-              'fill-color': selectedProject.color,
+              'fill-color': emphasizedColor,
               'fill-opacity': 0.55,
             }}
           />
           <Layer
-            id="sites-selected-outline"
+            id="sites-emphasized-outline"
             type="line"
             paint={{
-              'line-color': selectedProject.color,
+              'line-color': emphasizedColor,
               'line-opacity': 1,
               'line-width': 2.5,
             }}
