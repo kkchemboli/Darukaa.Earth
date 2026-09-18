@@ -4,6 +4,17 @@ export interface User {
   created_at: string;
 }
 
+export interface Project {
+  id: string;
+  owner_id: string;
+  name: string;
+  description: string;
+  color: string;
+  site_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -37,4 +48,7 @@ export const api = {
       body: JSON.stringify({ email, password }),
     }),
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
+  projects: {
+    list: () => request<Project[]>('/api/projects'),
+  },
 };

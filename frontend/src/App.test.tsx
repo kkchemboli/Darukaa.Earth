@@ -35,13 +35,18 @@ describe('App', () => {
     ).toBeInTheDocument();
   });
 
-  it('shows the home page with the user email when authenticated', async () => {
+  it('shows the dashboard with projects when authenticated', async () => {
     mockFetch((url) =>
       url.endsWith('/api/auth/me')
         ? new Response(JSON.stringify(user), { status: 200 })
-        : new Response('{}', { status: 404 })
+        : url.endsWith('/api/projects')
+          ? new Response(JSON.stringify([]), { status: 200 })
+          : new Response('{}', { status: 404 })
     );
     render(<App />);
-    expect(await screen.findByText('ada@example.com')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: /projects/i })
+    ).toBeInTheDocument();
+    expect(await screen.findByText('No projects yet.')).toBeInTheDocument();
   });
 });

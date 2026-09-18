@@ -2,10 +2,11 @@ import { Navigate, Route, Routes, BrowserRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { AuthProvider } from './context/AuthContext';
 import { useAuth } from './context/useAuth';
-import Home from './pages/Home';
+import Dashboard from './pages/Dashboard';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import './auth.css';
+import './dashboard.css';
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth();
@@ -28,7 +29,7 @@ export function AppRoutes() {
         path="/"
         element={
           <RequireAuth>
-            <Home />
+            <Dashboard />
           </RequireAuth>
         }
       />
