@@ -44,3 +44,8 @@ uvicorn==0.53.0
 uvloop==0.22.1
 watchfiles==1.2.0
 websockets==17.1
+SQLAlchemy==2.0.54
+asyncpg==0.31.0
+greenlet==3.5.6
+bcrypt==4.3.0
+PyJWT==2.14.0
