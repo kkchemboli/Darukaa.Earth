@@ -1,20 +1,24 @@
 import Map, { Layer, Source } from 'react-map-gl/mapbox';
-import type { FeatureCollection } from 'geojson';
+import type { MapMouseEvent } from 'react-map-gl/mapbox';
 import 'mapbox-gl/dist/mapbox-gl.css';
-
-// Empty until the sites round lands; kept as a real Source/Layer so the
-// GeoJSON wiring (and dim/highlight paint expressions) drop in without
-// restructuring this component.
-const EMPTY_SITES: FeatureCollection = {
-  type: 'FeatureCollection',
-  features: [],
-};
+import type { Project, SiteFeatureCollection } from '../lib/api';
 
 interface MapViewProps {
+  sites: SiteFeatureCollection;
+  projects: Project[];
   selectedProjectId: string | null;
+  onSiteClick: (projectId: string) => void;
 }
 
-export default function MapView({ selectedProjectId }: MapViewProps) {
+const DIM_FILL = 'rgba(100, 116, 139, 0.25)';
+const DIM_LINE = 'rgba(100, 116, 139, 0.6)';
+
+export default function MapView({
+  sites,
+  projects,
+  selectedProjectId,
+  onSiteClick,
+}: MapViewProps) {
   const token = import.meta.env.VITE_MAPBOX_TOKEN as string | undefined;
 
   if (!token) {
@@ -25,6 +29,25 @@ export default function MapView({ selectedProjectId }: MapViewProps) {
     );
   }
 
+  const selectedProject = projects.find((p) => p.id === selectedProjectId);
+  const selectedFeatures = selectedProjectId
+    ? sites.features.filter(
+        (f) => f.properties.project_id === selectedProjectId
+      )
+    : [];
+  const dimmedFeatures = selectedProjectId
+    ? sites.features.filter(
+        (f) => f.properties.project_id !== selectedProjectId
+      )
+    : sites.features;
+
+  function handleClick(e: MapMouseEvent) {
+    const feature = e.features?.[0] as
+      { properties?: { project_id?: unknown } } | undefined;
+    const projectId = feature?.properties?.project_id;
+    if (typeof projectId === 'string') onSiteClick(projectId);
+  }
+
   return (
     <Map
       mapboxAccessToken={token}
@@ -32,27 +55,54 @@ export default function MapView({ selectedProjectId }: MapViewProps) {
       mapStyle="mapbox://styles/mapbox/streets-v12"
       style={{ width: '100%', height: '100%' }}
       attributionControl={false}
+      interactiveLayerIds={['sites-dim-fill', 'sites-selected-fill']}
+      onClick={handleClick}
     >
-      <Source id="sites" type="geojson" data={EMPTY_SITES}>
+      <Source
+        id="sites-dim"
+        type="geojson"
+        data={{ ...sites, features: dimmedFeatures }}
+      >
         <Layer
-          id="site-fills"
+          id="sites-dim-fill"
           type="fill"
-          paint={{
-            // No features yet; expression is ready for per-project colors.
-            'fill-opacity': selectedProjectId ? 0.5 : 0.35,
-            'fill-color': '#3b82f6',
-          }}
+          paint={{ 'fill-color': DIM_FILL, 'fill-opacity': 1 }}
         />
         <Layer
-          id="site-outlines"
+          id="sites-dim-outline"
           type="line"
           paint={{
-            'line-opacity': selectedProjectId ? 0.9 : 0.6,
-            'line-color': '#1d4ed8',
-            'line-width': 2,
+            'line-color': DIM_LINE,
+            'line-opacity': 1,
+            'line-width': 1.5,
           }}
         />
       </Source>
+      {selectedProject && (
+        <Source
+          id="sites-selected"
+          type="geojson"
+          data={{ ...sites, features: selectedFeatures }}
+        >
+          <Layer
+            id="sites-selected-fill"
+            type="fill"
+            paint={{
+              'fill-color': selectedProject.color,
+              'fill-opacity': 0.55,
+            }}
+          />
+          <Layer
+            id="sites-selected-outline"
+            type="line"
+            paint={{
+              'line-color': selectedProject.color,
+              'line-opacity': 1,
+              'line-width': 2.5,
+            }}
+          />
+        </Source>
+      )}
     </Map>
   );
 }

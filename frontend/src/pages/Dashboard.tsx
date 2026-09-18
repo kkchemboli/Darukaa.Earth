@@ -1,14 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import MapView from '../components/MapView';
 import ProjectSidebar from '../components/ProjectSidebar';
 import { useAuth } from '../context/useAuth';
-import { api, type Project, type ProjectInput } from '../lib/api';
+import {
+  api,
+  type Project,
+  type ProjectInput,
+  type SiteFeatureCollection,
+} from '../lib/api';
+
+const EMPTY_SITES: SiteFeatureCollection = {
+  type: 'FeatureCollection',
+  features: [],
+};
 
 export default function Dashboard() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [projects, setProjects] = useState<Project[]>([]);
+  const [sites, setSites] = useState<SiteFeatureCollection>(EMPTY_SITES);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     null
   );
@@ -17,14 +28,15 @@ export default function Dashboard() {
 
   useEffect(() => {
     let cancelled = false;
-    api.projects
-      .list()
-      .then((list) => {
-        if (!cancelled) setProjects(list);
+    Promise.all([api.projects.list(), api.sites.geojson()])
+      .then(([projectList, collection]) => {
+        if (cancelled) return;
+        setProjects(projectList);
+        setSites(collection);
       })
       .catch((e: unknown) => {
         if (!cancelled)
-          setError(e instanceof Error ? e.message : 'Failed to load projects');
+          setError(e instanceof Error ? e.message : 'Failed to load dashboard');
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -32,6 +44,10 @@ export default function Dashboard() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  const refreshSites = useCallback(async () => {
+    setSites(await api.sites.geojson());
   }, []);
 
   async function onLogout() {
@@ -70,6 +86,8 @@ export default function Dashboard() {
       await api.projects.remove(id);
       setProjects((prev) => prev.filter((p) => p.id !== id));
       setSelectedProjectId((prev) => (prev === id ? null : prev));
+      // Deleting a project cascades to its sites server-side.
+      await refreshSites();
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Delete failed';
       setError(message);
@@ -102,7 +120,12 @@ export default function Dashboard() {
           onDelete={handleDelete}
         />
         <main className="map-canvas">
-          <MapView selectedProjectId={selectedProjectId} />
+          <MapView
+            sites={sites}
+            projects={projects}
+            selectedProjectId={selectedProjectId}
+            onSiteClick={setSelectedProjectId}
+          />
         </main>
       </div>
     </div>

@@ -43,6 +43,13 @@ function unauthenticated() {
   });
 }
 
+function emptyCollection() {
+  return new Response(
+    JSON.stringify({ type: 'FeatureCollection', features: [] }),
+    { status: 200 }
+  );
+}
+
 function renderDashboard() {
   return render(
     <MemoryRouter initialEntries={['/']}>
@@ -62,6 +69,7 @@ describe('Dashboard', () => {
     mockFetch((url) => {
       if (url.endsWith('/api/projects'))
         return new Response(JSON.stringify(projects), { status: 200 });
+      if (url.endsWith('/api/sites/geojson')) return emptyCollection();
       return unauthenticated();
     });
     renderDashboard();
@@ -73,6 +81,7 @@ describe('Dashboard', () => {
     mockFetch((url) => {
       if (url.endsWith('/api/projects'))
         return new Response(JSON.stringify(projects), { status: 200 });
+      if (url.endsWith('/api/sites/geojson')) return emptyCollection();
       return unauthenticated();
     });
     renderDashboard();
@@ -92,6 +101,7 @@ describe('Dashboard', () => {
     mockFetch((url) => {
       if (url.endsWith('/api/projects'))
         return new Response(JSON.stringify([]), { status: 200 });
+      if (url.endsWith('/api/sites/geojson')) return emptyCollection();
       return unauthenticated();
     });
     renderDashboard();
@@ -104,6 +114,7 @@ describe('Dashboard', () => {
         return new Response(JSON.stringify({ detail: 'Database is down' }), {
           status: 500,
         });
+      if (url.endsWith('/api/sites/geojson')) return emptyCollection();
       return unauthenticated();
     });
     renderDashboard();
@@ -151,6 +162,9 @@ describe('Dashboard project management', () => {
           );
         }
         const match = url.match(/\/api\/projects\/(.+)$/);
+        if (url.endsWith('/api/sites/geojson')) {
+          return Promise.resolve(emptyCollection());
+        }
         if (match && init?.method === 'PATCH') {
           const body = JSON.parse(String(init.body)) as Partial<Project>;
           store = store.map((p) => (p.id === match[1] ? { ...p, ...body } : p));

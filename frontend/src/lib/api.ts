@@ -21,6 +21,39 @@ export interface ProjectInput {
   color?: string;
 }
 
+export interface SiteProperties {
+  id: string;
+  name: string;
+  project_id: string;
+  color: string;
+}
+
+export interface SiteFeatureCollection {
+  type: 'FeatureCollection';
+  features: Array<{
+    type: 'Feature';
+    id: string;
+    geometry: { type: 'Polygon'; coordinates: number[][][] };
+    properties: SiteProperties;
+  }>;
+}
+
+export interface Site {
+  id: string;
+  project_id: string;
+  name: string;
+  boundary: { type: 'Polygon'; coordinates: number[][][] };
+  area_m2: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SiteInput {
+  name: string;
+  project_id: string;
+  boundary: { type: 'Polygon'; coordinates: number[][][] };
+}
+
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -68,5 +101,27 @@ export const api = {
       }),
     remove: (id: string) =>
       request<void>(`/api/projects/${id}`, { method: 'DELETE' }),
+  },
+  sites: {
+    geojson: (projectId?: string) =>
+      request<SiteFeatureCollection>(
+        `/api/sites/geojson${projectId ? `?project_id=${projectId}` : ''}`
+      ),
+    list: (projectId?: string) =>
+      request<Site[]>(
+        `/api/sites${projectId ? `?project_id=${projectId}` : ''}`
+      ),
+    create: (input: SiteInput) =>
+      request<Site>('/api/sites', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    update: (id: string, input: Partial<SiteInput>) =>
+      request<Site>(`/api/sites/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }),
+    remove: (id: string) =>
+      request<void>(`/api/sites/${id}`, { method: 'DELETE' }),
   },
 };
