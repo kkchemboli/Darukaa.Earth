@@ -20,6 +20,7 @@ const SITE = {
 function renderPopup(extra: Partial<Parameters<typeof SitePopup>[0]> = {}) {
   const onRename = vi.fn(() => Promise.resolve());
   const onDelete = vi.fn(() => Promise.resolve());
+  const onAnalytics = vi.fn();
   const onClose = vi.fn();
   render(
     <SitePopup
@@ -27,11 +28,12 @@ function renderPopup(extra: Partial<Parameters<typeof SitePopup>[0]> = {}) {
       projectName="Green Valley"
       onRename={onRename}
       onDelete={onDelete}
+      onAnalytics={onAnalytics}
       onClose={onClose}
       {...extra}
     />
   );
-  return { onRename, onDelete, onClose };
+  return { onRename, onDelete, onAnalytics, onClose };
 }
 
 afterEach(() => {

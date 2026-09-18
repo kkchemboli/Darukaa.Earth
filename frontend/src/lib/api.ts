@@ -1,3 +1,5 @@
+import type { SiteAnalytics } from './analytics';
+
 export interface User {
   id: string;
   email: string;
@@ -123,5 +125,7 @@ export const api = {
       }),
     remove: (id: string) =>
       request<void>(`/api/sites/${id}`, { method: 'DELETE' }),
+    analytics: (id: string) =>
+      request<SiteAnalytics>(`/api/sites/${id}/analytics`),
   },
 };

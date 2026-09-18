@@ -12,6 +12,11 @@ vi.mock('react-map-gl/mapbox', () => ({
   ),
 }));
 
+vi.mock('react-chartjs-2', () => ({
+  Line: () => <div data-testid="chart-line" />,
+  Bar: () => <div data-testid="chart-bar" />,
+}));
+
 vi.mock('../components/MapView', () => ({
   default: (props: {
     sites: { features: unknown[] };
@@ -126,6 +131,28 @@ function emptyCollection() {
     { status: 200 }
   );
 }
+
+const ANALYTICS_FIXTURE = {
+  site_id: 's1',
+  years: [2020, 2021],
+  agb_mean: [10.0, 12.0],
+  agb_total: [100.0, 120.0],
+  change: [null, 20.0],
+  hist_year: 2021,
+  hist_edges: [0, 12],
+  hist_counts: [9],
+  summary: {
+    years: [2020, 2021],
+    total_latest: 120.0,
+    change_since_first: 20.0,
+    mean_latest: 12.0,
+  },
+  site_area_m2: 5445799.0,
+  project_area_m2: 10891598.0,
+  area_share_pct: 50.0,
+  project_carbon_total: 240.0,
+  carbon_share_pct: 50.0,
+};
 
 function renderDashboard() {
   return render(
@@ -433,6 +460,11 @@ describe('Dashboard site flows', () => {
           );
         }
         const siteMatch = url.match(/\/api\/sites\/(.+)$/);
+        if (url.endsWith('/analytics')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(ANALYTICS_FIXTURE), { status: 200 })
+          );
+        }
         if (siteMatch && init?.method === 'PATCH') {
           const body = JSON.parse(String(init.body)) as Partial<MockSite>;
           siteStore = siteStore.map((s) =>
@@ -657,5 +689,28 @@ describe('Dashboard site flows', () => {
       'data-drawing',
       'false'
     );
+  });
+
+  it('opens the analytics panel from the popup; Esc closes panel first', async () => {
+    mockWithSites();
+    renderDashboard();
+    expect(await screen.findByText('Green Valley')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('sim-site-click'));
+    expect(await screen.findByText('A1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^analytics$/i }));
+    const panel = await screen.findByRole('complementary', {
+      name: 'Site analytics',
+    });
+    expect(await within(panel).findByText('120 t C')).toBeInTheDocument();
+    expect(within(panel).getAllByTestId('chart-bar')).toHaveLength(2);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(
+      screen.queryByRole('complementary', { name: 'Site analytics' })
+    ).not.toBeInTheDocument();
+    // Popup underneath stays open
+    expect(screen.getByTestId('popup-stub')).toBeInTheDocument();
   });
 });

@@ -14,6 +14,7 @@ interface SitePopupProps {
   projectName: string;
   onRename: (id: string, name: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onAnalytics: () => void;
   onClose: () => void;
 }
 
@@ -22,6 +23,7 @@ export default function SitePopup({
   projectName,
   onRename,
   onDelete,
+  onAnalytics,
   onClose,
 }: SitePopupProps) {
   const [editing, setEditing] = useState(false);
@@ -100,6 +102,9 @@ export default function SitePopup({
               </p>
             )}
             <div className="site-popup-actions">
+              <button type="button" onClick={onAnalytics}>
+                Analytics
+              </button>
               <button type="button" onClick={() => setEditing(true)}>
                 Rename
               </button>

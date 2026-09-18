@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import MapView, { type ClickedSite } from '../components/MapView';
 import ProjectSidebar, { type SidebarSite } from '../components/ProjectSidebar';
+import SiteAnalyticsPanel from '../components/SiteAnalyticsPanel';
 import SiteDraftForm from '../components/SiteDraftForm';
 import SitePopup, { type SelectedSite } from '../components/SitePopup';
 import { useAuth } from '../context/useAuth';
@@ -28,6 +29,8 @@ export default function Dashboard() {
   );
   const [selectedSiteId, setSelectedSiteId] = useState<string | null>(null);
   const [selectedSite, setSelectedSite] = useState<SelectedSite | null>(null);
+  const [analyticsSiteId, setAnalyticsSiteId] = useState<string | null>(null);
+  const [analyticsSite, setAnalyticsSite] = useState<SelectedSite | null>(null);
   const [drawing, setDrawing] = useState(false);
   const [draft, setDraft] = useState<number[][][] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -114,8 +117,8 @@ export default function Dashboard() {
     });
   }
 
-  // Esc ladder: draft form -> drawing -> popup/site -> project selection.
-  // (Sidebar create/edit forms handle their own Escape.)
+  // Esc ladder: draft form -> drawing -> analytics panel -> popup/site
+  // -> project. (Sidebar create/edit forms handle their own Escape.)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== 'Escape') return;
@@ -124,6 +127,9 @@ export default function Dashboard() {
         setDraft(null);
       } else if (drawing) {
         setDrawing(false);
+      } else if (analyticsSiteId) {
+        setAnalyticsSiteId(null);
+        setAnalyticsSite(null);
       } else if (selectedSiteId) {
         setSelectedSiteId(null);
         setSelectedSite(null);
@@ -133,7 +139,7 @@ export default function Dashboard() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [draft, drawing, selectedSiteId, selectedProjectId]);
+  }, [draft, drawing, analyticsSiteId, selectedSiteId, selectedProjectId]);
 
   function handleAddSite() {
     if (!selectedProjectId) {
@@ -142,6 +148,9 @@ export default function Dashboard() {
     }
     setError(null);
     setSelectedSite(null);
+    setSelectedSiteId(null);
+    setAnalyticsSiteId(null);
+    setAnalyticsSite(null);
     setDraft(null);
     setDrawing(true);
   }
@@ -192,6 +201,8 @@ export default function Dashboard() {
       await api.sites.remove(id);
       setSelectedSiteId(null);
       setSelectedSite(null);
+      setAnalyticsSiteId(null);
+      setAnalyticsSite(null);
       await refreshSites();
       await refreshProjects();
     } catch (e) {
@@ -236,6 +247,8 @@ export default function Dashboard() {
       setSelectedProjectId((prev) => (prev === id ? null : prev));
       setSelectedSiteId(null);
       setSelectedSite(null);
+      setAnalyticsSiteId(null);
+      setAnalyticsSite(null);
       // Deleting a project cascades to its sites server-side.
       await refreshSites();
     } catch (e) {
@@ -295,6 +308,10 @@ export default function Dashboard() {
                   projectName={selectedSiteProject?.name ?? ''}
                   onRename={handleRenameSite}
                   onDelete={handleDeleteSite}
+                  onAnalytics={() => {
+                    setAnalyticsSite(selectedSite);
+                    setAnalyticsSiteId(selectedSite.id);
+                  }}
                   onClose={() => {
                     setSelectedSiteId(null);
                     setSelectedSite(null);
@@ -303,6 +320,21 @@ export default function Dashboard() {
               )
             }
           />
+          {analyticsSite && (
+            <SiteAnalyticsPanel
+              key={analyticsSite.id}
+              siteId={analyticsSite.id}
+              siteName={analyticsSite.name}
+              projectName={
+                projects.find((p) => p.id === analyticsSite.projectId)?.name ??
+                ''
+              }
+              onClose={() => {
+                setAnalyticsSiteId(null);
+                setAnalyticsSite(null);
+              }}
+            />
+          )}
           {drawing && !draft && (
             <p className="draw-hint">
               Click the map to draw the site boundary — double-click to finish
