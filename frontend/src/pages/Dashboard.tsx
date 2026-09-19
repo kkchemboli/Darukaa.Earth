@@ -47,7 +47,10 @@ export default function Dashboard() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api.projects.list(), api.sites.geojson()])
+    Promise.all([
+      api.projects.list({ limit: 100 }),
+      api.sites.geojson(undefined, { limit: 50 }),
+    ])
       .then(([projectList, collection]) => {
         if (cancelled) return;
         setProjects(projectList);
@@ -66,11 +69,11 @@ export default function Dashboard() {
   }, []);
 
   const refreshSites = useCallback(async () => {
-    setSites(await api.sites.geojson());
+    setSites(await api.sites.geojson(undefined, { limit: 50 }));
   }, []);
 
   const refreshProjects = useCallback(async () => {
-    setProjects(await api.projects.list());
+    setProjects(await api.projects.list({ limit: 100 }));
   }, []);
 
   async function onLogout() {

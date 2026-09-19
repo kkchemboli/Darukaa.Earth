@@ -184,9 +184,10 @@ afterEach(() => {
 describe('Dashboard', () => {
   it('lists projects from the API', async () => {
     mockFetch((url) => {
-      if (url.endsWith('/api/projects'))
+      if (new URL(url, 'http://localhost').pathname === '/api/projects')
         return new Response(JSON.stringify(projects), { status: 200 });
-      if (url.endsWith('/api/sites/geojson')) return emptyCollection();
+      if (new URL(url, 'http://localhost').pathname === '/api/sites/geojson')
+        return emptyCollection();
       return unauthenticated();
     });
     renderDashboard();
@@ -196,9 +197,10 @@ describe('Dashboard', () => {
 
   it('selects and deselects a project', async () => {
     mockFetch((url) => {
-      if (url.endsWith('/api/projects'))
+      if (new URL(url, 'http://localhost').pathname === '/api/projects')
         return new Response(JSON.stringify(projects), { status: 200 });
-      if (url.endsWith('/api/sites/geojson')) return emptyCollection();
+      if (new URL(url, 'http://localhost').pathname === '/api/sites/geojson')
+        return emptyCollection();
       return unauthenticated();
     });
     renderDashboard();
@@ -216,9 +218,10 @@ describe('Dashboard', () => {
 
   it('shows an empty state when there are no projects', async () => {
     mockFetch((url) => {
-      if (url.endsWith('/api/projects'))
+      if (new URL(url, 'http://localhost').pathname === '/api/projects')
         return new Response(JSON.stringify([]), { status: 200 });
-      if (url.endsWith('/api/sites/geojson')) return emptyCollection();
+      if (new URL(url, 'http://localhost').pathname === '/api/sites/geojson')
+        return emptyCollection();
       return unauthenticated();
     });
     renderDashboard();
@@ -227,11 +230,12 @@ describe('Dashboard', () => {
 
   it('shows an error when loading fails', async () => {
     mockFetch((url) => {
-      if (url.endsWith('/api/projects'))
+      if (new URL(url, 'http://localhost').pathname === '/api/projects')
         return new Response(JSON.stringify({ detail: 'Database is down' }), {
           status: 500,
         });
-      if (url.endsWith('/api/sites/geojson')) return emptyCollection();
+      if (new URL(url, 'http://localhost').pathname === '/api/sites/geojson')
+        return emptyCollection();
       return unauthenticated();
     });
     renderDashboard();
@@ -248,12 +252,18 @@ describe('Dashboard project management', () => {
       'fetch',
       vi.fn((input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
-        if (url.endsWith('/api/projects') && !init?.method) {
+        if (
+          new URL(url, 'http://localhost').pathname === '/api/projects' &&
+          !init?.method
+        ) {
           return Promise.resolve(
             new Response(JSON.stringify(store), { status: 200 })
           );
         }
-        if (url.endsWith('/api/projects') && init?.method === 'POST') {
+        if (
+          new URL(url, 'http://localhost').pathname === '/api/projects' &&
+          init?.method === 'POST'
+        ) {
           const body = JSON.parse(String(init.body)) as Partial<Project>;
           if (store.some((p) => p.name === body.name)) {
             return Promise.resolve(
@@ -279,7 +289,9 @@ describe('Dashboard project management', () => {
           );
         }
         const match = url.match(/\/api\/projects\/(.+)$/);
-        if (url.endsWith('/api/sites/geojson')) {
+        if (
+          new URL(url, 'http://localhost').pathname === '/api/sites/geojson'
+        ) {
           return Promise.resolve(emptyCollection());
         }
         if (match && init?.method === 'PATCH') {
@@ -422,12 +434,17 @@ describe('Dashboard site flows', () => {
       'fetch',
       vi.fn((input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
-        if (url.endsWith('/api/projects') && !init?.method) {
+        if (
+          new URL(url, 'http://localhost').pathname === '/api/projects' &&
+          !init?.method
+        ) {
           return Promise.resolve(
             new Response(JSON.stringify(withCounts()), { status: 200 })
           );
         }
-        if (url.endsWith('/api/sites/geojson')) {
+        if (
+          new URL(url, 'http://localhost').pathname === '/api/sites/geojson'
+        ) {
           return Promise.resolve(
             new Response(
               JSON.stringify({
@@ -466,7 +483,11 @@ describe('Dashboard site flows', () => {
           );
         }
         const siteMatch = url.match(/\/api\/sites\/(.+)$/);
-        if (url.endsWith('/analytics')) {
+        if (
+          siteMatch &&
+          new URL(url, 'http://localhost').pathname ===
+            `/api/sites/${siteMatch[1].split('/')[0]}/analytics`
+        ) {
           return Promise.resolve(
             new Response(JSON.stringify(ANALYTICS_FIXTURE), { status: 200 })
           );

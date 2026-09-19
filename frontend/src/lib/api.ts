@@ -90,7 +90,13 @@ export const api = {
     }),
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
   projects: {
-    list: () => request<Project[]>('/api/projects'),
+    list: (params?: { limit?: number; offset?: number }) => {
+      const qp = new URLSearchParams();
+      if (params?.limit) qp.set('limit', String(params.limit));
+      if (params?.offset) qp.set('offset', String(params.offset));
+      const qs = qp.toString();
+      return request<Project[]>(`/api/projects${qs ? `?${qs}` : ''}`);
+    },
     create: (input: ProjectInput) =>
       request<Project>('/api/projects', {
         method: 'POST',
@@ -105,14 +111,32 @@ export const api = {
       request<void>(`/api/projects/${id}`, { method: 'DELETE' }),
   },
   sites: {
-    geojson: (projectId?: string) =>
-      request<SiteFeatureCollection>(
-        `/api/sites/geojson${projectId ? `?project_id=${projectId}` : ''}`
-      ),
-    list: (projectId?: string) =>
-      request<Site[]>(
-        `/api/sites${projectId ? `?project_id=${projectId}` : ''}`
-      ),
+    geojson: (
+      projectId?: string,
+      params?: { limit?: number; offset?: number; bbox?: string }
+    ) => {
+      const qp = new URLSearchParams();
+      if (projectId) qp.set('project_id', projectId);
+      if (params?.limit) qp.set('limit', String(params.limit));
+      if (params?.offset) qp.set('offset', String(params.offset));
+      if (params?.bbox) qp.set('bbox', params.bbox);
+      const qs = qp.toString();
+      return request<SiteFeatureCollection>(
+        `/api/sites/geojson${qs ? `?${qs}` : ''}`
+      );
+    },
+    list: (
+      projectId?: string,
+      params?: { limit?: number; offset?: number; bbox?: string }
+    ) => {
+      const qp = new URLSearchParams();
+      if (projectId) qp.set('project_id', projectId);
+      if (params?.limit) qp.set('limit', String(params.limit));
+      if (params?.offset) qp.set('offset', String(params.offset));
+      if (params?.bbox) qp.set('bbox', params.bbox);
+      const qs = qp.toString();
+      return request<Site[]>(`/api/sites${qs ? `?${qs}` : ''}`);
+    },
     create: (input: SiteInput) =>
       request<Site>('/api/sites', {
         method: 'POST',
